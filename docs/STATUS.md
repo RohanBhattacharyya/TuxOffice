@@ -50,6 +50,16 @@ crash in `PrefetchAxis::Add`, and cross-app stress testing is in progress.
   transform run needs the new AAC encoder test skipped: it compares against
   Windows' bitstream and 88 frames, ours gives 90 and the harness then
   crashes). The studio's tour pages 2-4 show no illustration (unchecked).
+- **Insert > Audio > Record Audio records** (audit item: the Record Sound
+  dialog never started). The audit blamed MCI; the dialog actually records
+  through Media Foundation into an `.m4a`. Two fixes: the sink writer had no
+  container for `.m4a` and mistook unknown extensions for AVI (`5ec4718`),
+  and file byte streams ignored `Close`, so the file stayed locked after the
+  writer finalized and PowerPoint, opening it at OK, got a sharing violation
+  and dropped it (`3fbd92f`; Wine's own test for this now passes). Checked in
+  the isolated session: the length counts up, Play works, OK inserts the
+  speaker icon, the saved `media1.m4a` is 3.7 s of AAC with the tone. The
+  MCI length bug was real too and is fixed (`e2e2772`, `tests/mci-record.c`).
 - **Cameras broke with PipeWire 1.6.12** (`822134b`): it lists sizes as a
   default and a range (`width={ 320, [1, max] }`), which the camera code did
   not read, so the camera had no modes and PowerPoint said it was in use.
