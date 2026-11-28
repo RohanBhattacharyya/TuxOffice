@@ -74,6 +74,9 @@ struct audio_capture
     HANDLE ready, quit, thread;
     UINT32 rate, block_align;
     UINT64 frames;
+    /* The system time of the first frame: capture sources stamp samples with
+     * the system time on Windows, so that audio and video line up. */
+    LONGLONG time_base;
     BOOL discontinuity;
 
     enum capture_state state;
@@ -171,7 +174,9 @@ static void read_packets(struct audio_capture *source)
             if (SUCCEEDED(hr) && SUCCEEDED(hr = MFCreateSample(&sample)))
             {
                 IMFSample_AddBuffer(sample, buffer);
-                IMFSample_SetSampleTime(sample, MFllMulDiv(source->frames, 10000000, source->rate, 0));
+                if (!source->frames)
+                    source->time_base = MFGetSystemTime() - MFllMulDiv(frames, 10000000, source->rate, 0);
+                IMFSample_SetSampleTime(sample, source->time_base + MFllMulDiv(source->frames, 10000000, source->rate, 0));
                 IMFSample_SetSampleDuration(sample, MFllMulDiv(frames, 10000000, source->rate, 0));
                 if (source->discontinuity || (flags & AUDCLNT_BUFFERFLAGS_DATA_DISCONTINUITY))
                     IMFSample_SetUINT32(sample, &MFSampleExtension_Discontinuity, TRUE);

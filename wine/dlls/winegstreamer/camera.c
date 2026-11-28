@@ -113,6 +113,10 @@ struct camera_source
     UINT32 frame_size, width, height, fourcc;
     UINT64 frame_duration;
     LONGLONG last_time;
+    /* The system time of the camera's first frame: cameras stamp frames with
+     * the system time on Windows, and PowerPoint subtracts the time it started
+     * recording at from them. */
+    LONGLONG time_base;
     BOOL discontinuity;
 
     enum camera_state state;
@@ -242,7 +246,12 @@ static DWORD WINAPI capture_thread(void *arg)
         IMFMediaBuffer_Release(buffer);
         buffer = NULL;
         EnterCriticalSection(&source->cs);
-        if (params.time < 0) params.time = source->last_time + source->frame_duration;
+        if (params.time >= 0)
+        {
+            if (source->time_base < 0) source->time_base = MFGetSystemTime() - params.time;
+            params.time += source->time_base;
+        }
+        else params.time = source->last_time + source->frame_duration;
         source->last_time = params.time;
         IMFSample_SetSampleTime(sample, params.time);
         IMFSample_SetSampleDuration(sample, source->frame_duration);
@@ -318,6 +327,7 @@ static HRESULT start_camera(struct camera_source *source)
     source->fourcc = subtype.Data1;
     source->frame_duration = MFllMulDiv(10000000, d, n, 0);
     source->last_time = -(LONGLONG)source->frame_duration;
+    source->time_base = -1;
     source->discontinuity = TRUE;
     if (!(source->thread = CreateThread(NULL, 0, capture_thread, source, 0, NULL)))
     {

@@ -29,7 +29,7 @@ static void read_audio(IMFMediaSource *source, BOOL pcm16, const char *what)
 {
     IMFSourceReader *reader;
     IMFMediaType *type;
-    LONGLONG time, last = -1, first = -1;
+    LONGLONG time, last = -1, first = -1, started;
     DWORD flags, total = 0, samples = 0, ordered = 1;
     float peak = 0;
     char line[200];
@@ -49,6 +49,7 @@ static void read_audio(IMFMediaSource *source, BOOL pcm16, const char *what)
         IMFMediaType_Release(type);
         check(hr == S_OK, "16-bit PCM is offered");
     }
+    started = MFGetSystemTime();
     while (total < 48000 * 1.0 && samples < 400)
     {
         IMFMediaBuffer *buffer;
@@ -76,7 +77,10 @@ static void read_audio(IMFMediaSource *source, BOOL pcm16, const char *what)
     printf("  %lu samples, %lu frames, first %lld last %lld, peak %.2f, hr %#lx\n", samples, total, first, last, peak, hr);
     sprintf(line, "a second of %s audio arrives", what);
     check(hr == S_OK && total >= 48000 * 0.9, line);
-    check(ordered && first >= 0 && first < 2000000, "timestamps start near zero and rise");
+    /* Capture sources stamp samples with the system time, as on Windows:
+     * PowerPoint subtracts the time it started recording at from them. */
+    check(ordered && first >= started - 50000000 && first <= MFGetSystemTime(),
+            "timestamps follow the system clock and rise");
     check(peak > 0.25f, "and carry the test tone");
     IMFSourceReader_Release(reader);
 }
