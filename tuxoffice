@@ -775,7 +775,7 @@ ensure_cloud_fonts() {
     has_font_file segoeui.ttf || {
     office_signed_in || return 0
     local stamp="$TUX_HOME/cloud-fonts-attempt" tries wait
-    tries=$(cat "$stamp" 2>/dev/null); [[ $tries =~ ^[0-9]+$ ]] || tries=0
+    tries=$(cat "$stamp" 2>/dev/null || true); [[ $tries =~ ^[0-9]+$ ]] || tries=0
     wait=$(( tries < 8 ? 60 << (tries > 0 ? tries - 1 : 0) : 10080 ))
     (( wait > 10080 )) && wait=10080
     [[ -n "$(find "$stamp" -mmin "-$wait" 2>/dev/null)" ]] && return 0
