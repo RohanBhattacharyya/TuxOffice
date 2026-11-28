@@ -26,6 +26,7 @@
 #include "windef.h"
 #include "winbase.h"
 #include "winnls.h"
+#include "winreg.h"
 #include "winver.h"
 #include "wincontypes.h"
 #include "winternl.h"
@@ -665,6 +666,53 @@ static const WCHAR *hack_append_command_line( const WCHAR *cmd )
     return NULL;
 }
 
+/* The container an AppContainer process is asked for, if any. */
+static const SECURITY_CAPABILITIES *get_security_capabilities( DWORD flags, const STARTUPINFOW *startup_info )
+{
+    const struct _PROC_THREAD_ATTRIBUTE_LIST *attrs;
+    unsigned int i;
+
+    if (!(flags & EXTENDED_STARTUPINFO_PRESENT)) return NULL;
+    if (!(attrs = (const struct _PROC_THREAD_ATTRIBUTE_LIST *)((const STARTUPINFOEXW *)startup_info)->lpAttributeList))
+        return NULL;
+    for (i = 0; i < attrs->count; ++i)
+        if (attrs->attrs[i].attr == PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES)
+            return attrs->attrs[i].value;
+    return NULL;
+}
+
+/* On Windows an AppContainer process's TEMP and TMP are its container's
+ * AC\Temp folder; Office's 3D model transcoder reads its input there. The
+ * folder is %LOCALAPPDATA%\Packages\<moniker>\AC, the moniker that of the
+ * container SID's profile mapping. */
+static void set_container_temp( WCHAR **env, const SECURITY_CAPABILITIES *caps )
+{
+    static const WCHAR mappings[] =
+        L"Software\\Classes\\Local Settings\\Software\\Microsoft\\Windows\\CurrentVersion\\AppContainer\\Mappings\\";
+    WCHAR key[ARRAY_SIZE(mappings) + 128], moniker[65], base[MAX_PATH], temp[MAX_PATH + 96];
+    UNICODE_STRING sid, name, value;
+    DWORD size = sizeof(moniker);
+
+    if (!caps->AppContainerSid || RtlConvertSidToUnicodeString( &sid, caps->AppContainerSid, TRUE )) return;
+    swprintf( key, ARRAY_SIZE(key), L"%s%.*s", mappings, (int)(sid.Length / sizeof(WCHAR)), sid.Buffer );
+    RtlFreeUnicodeString( &sid );
+    if (RegGetValueW( HKEY_CURRENT_USER, key, L"Moniker", RRF_RT_REG_SZ, NULL, moniker, &size )) return;
+
+    RtlInitUnicodeString( &name, L"LOCALAPPDATA" );
+    value.Buffer = base;
+    value.MaximumLength = sizeof(base) - sizeof(WCHAR);
+    if (RtlQueryEnvironmentVariable_U( *env, &name, &value )) return;
+    base[value.Length / sizeof(WCHAR)] = 0;
+    swprintf( temp, ARRAY_SIZE(temp), L"%s\\Packages\\%s\\AC\\Temp", base, moniker );
+    TRACE( "container temp %s\n", debugstr_w(temp) );
+
+    RtlInitUnicodeString( &value, temp );
+    RtlInitUnicodeString( &name, L"TEMP" );
+    RtlSetEnvironmentVariable( env, &name, &value );
+    RtlInitUnicodeString( &name, L"TMP" );
+    RtlSetEnvironmentVariable( env, &name, &value );
+}
+
 static void sync_env_var_to_unix( WCHAR *env, const char *name )
 {
     UNICODE_STRING us_name, us_value;
@@ -804,6 +852,7 @@ BOOL WINAPI DECLSPEC_HOTPATCH CreateProcessInternalW( HANDLE token, const WCHAR 
     {
         UNICODE_STRING name, value;
         WCHAR exe_path[MAX_PATH], *p;
+        const SECURITY_CAPABILITIES *caps;
 
         WCHAR *new_env = RtlAllocateHeap( GetProcessHeap(), 0, params->EnvironmentSize );
         memcpy(new_env, params->Environment, params->EnvironmentSize);
@@ -841,6 +890,8 @@ BOOL WINAPI DECLSPEC_HOTPATCH CreateProcessInternalW( HANDLE token, const WCHAR 
             RtlInitUnicodeString( &value, orig_app_name );
             RtlSetEnvironmentVariable( &new_env, &name, &value );
         }
+
+        if ((caps = get_security_capabilities( flags, startup_info ))) set_container_temp( &new_env, caps );
 
         HeapFree( GetProcessHeap(), 0, orig_app_name );
         params = create_process_params( app_name, tidy_cmdline, cur_dir, new_env, flags | CREATE_UNICODE_ENVIRONMENT, startup_info );
@@ -914,6 +965,11 @@ BOOL WINAPI DECLSPEC_HOTPATCH CreateProcessInternalW( HANDLE token, const WCHAR 
                     case PROC_THREAD_ATTRIBUTE_MACHINE_TYPE:
                         machine = *(USHORT *)attrs->attrs[i].value;
                         TRACE( "PROC_THREAD_ATTRIBUTE_MACHINE %x.\n", machine );
+                        break;
+                    case PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES:
+                        /* Office's isolated conversion environment asks for an
+                         * AppContainer; the process runs unconfined. */
+                        TRACE( "PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES ignored.\n" );
                         break;
                     default:
                         FIXME("Unsupported attribute %#Ix.\n", attrs->attrs[i].attr);
@@ -2178,6 +2234,9 @@ static inline DWORD validate_proc_thread_attribute( DWORD_PTR attr, SIZE_T size 
         break;
     case PROC_THREAD_ATTRIBUTE_GROUP_AFFINITY:
         if (size != sizeof(GROUP_AFFINITY)) return ERROR_BAD_LENGTH;
+        break;
+    case PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES:
+        if (size != sizeof(SECURITY_CAPABILITIES)) return ERROR_BAD_LENGTH;
         break;
     default:
         FIXME( "Unhandled attribute %Iu\n", attr & PROC_THREAD_ATTRIBUTE_NUMBER );
