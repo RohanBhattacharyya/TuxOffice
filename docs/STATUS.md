@@ -60,6 +60,21 @@ crash in `PrefetchAxis::Add`, and cross-app stress testing is in progress.
   the isolated session: the length counts up, Play works, OK inserts the
   speaker icon, the saved `media1.m4a` is 3.7 s of AAC with the tone. The
   MCI length bug was real too and is fixed (`e2e2772`, `tests/mci-record.c`).
+- **Read Aloud: not fixed, findings only.** Every prefix lists two Proton
+  voices (`ProtonTTS_libritts-r_3`/`_14`, from wine.inf) whose engine,
+  `protontts.dll`, Soda never built, so SAPI finds voices it cannot
+  create. Built against Piper (rhasspy/piper `9d06b749`, "Build piper as a
+  library; add C API", with the piper-phonemize release's onnxruntime
+  1.14.1 and espeak-ng) and registered, the engine speaks: `ISpVoice::Speak`
+  gives 2.5 s of 22 kHz audio for a sentence. It needs `PROTON_VOICE_FILES`
+  (the directory of `en_US-libritts_r-medium.onnx`, 78 MB) and
+  `ESPEAK_DATA_PATH`. But Word's Read Aloud never called it: signed in, it
+  asks AugLoop for cloud voices, and without a token says "To choose what
+  voice you hear while using Read Aloud, sign in" and stops. Not shipped:
+  about 36 MB of libraries plus the voice, espeak-ng is GPL-3.0, and no
+  Office feature was seen using it. Cloud Read Aloud runs on the new
+  MessageWebSocket and should be checked signed in. The Speak automation
+  objects also lack `ISpeechObjectTokens::GetIDsOfNames`.
 - **The launcher started nothing on the first signed-in launch** without
   Segoe UI (`deb23e8`, in 0.1.35): under `set -e`, reading the
   not-yet-written `cloud-fonts-attempt` stamp ended the script with status
