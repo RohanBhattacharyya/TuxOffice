@@ -60,6 +60,24 @@ crash in `PrefetchAxis::Add`, and cross-app stress testing is in progress.
   the isolated session: the length counts up, Play works, OK inserts the
   speaker icon, the saved `media1.m4a` is 3.7 s of AAC with the tone. The
   MCI length bug was real too and is fixed (`e2e2772`, `tests/mci-record.c`).
+- **Insert > 3D Models works** (audit item: PowerPoint and Word said "An
+  error occurred while importing this file"). Office converts the model in
+  an AppContainer, its isolated conversion environment, running
+  `model3dtranscoderwin32.exe`. Four gaps, in order: no AppContainer
+  profiles (`9c80116`, `CreateAppContainerProfile` was `E_NOTIMPL`);
+  objects created without a security descriptor reported a NULL DACL, which
+  Office reads to add the container and crashed on (`acc2ff5`);
+  `UpdateProcThreadAttribute` refused the security capabilities attribute,
+  and the child's TEMP must be the container's `AC\Temp`, where Office
+  leaves the model (`418b561`). Processes are not confined. Found on the
+  way: a killed or crashed COM server stayed registered in rpcss, so the
+  next `CreateObject("PowerPoint.Application")` failed with
+  `RPC_S_SERVER_UNAVAILABLE` until the prefix restarted (`2368921`).
+  Checked in the isolated session: a red Suzanne `.glb` renders shaded in
+  PowerPoint (slide and thumbnail) and inserts in Word; after killing
+  PowerPoint the next automation call starts a new one.
+  `tests/appcontainer.c` passes; advapi32 security, kernel32 process,
+  userenv, compobj and marshal tests match the 0.1.35 runner.
 - **Presenter Coach runs a rehearsal** (audit item: Slide Show > Rehearse
   with Coach said Coach was not available). It needs four Windows Runtime
   pieces Wine lacked: `IContextCallback::ContextCallback`, through which
