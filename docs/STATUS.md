@@ -60,6 +60,31 @@ crash in `PrefetchAxis::Add`, and cross-app stress testing is in progress.
   the isolated session: the length counts up, Play works, OK inserts the
   speaker icon, the saved `media1.m4a` is 3.7 s of AAC with the tone. The
   MCI length bug was real too and is fixed (`e2e2772`, `tests/mci-record.c`).
+- **Presenter Coach runs a rehearsal** (audit item: Slide Show > Rehearse
+  with Coach said Coach was not available). It needs four Windows Runtime
+  pieces Wine lacked: `IContextCallback::ContextCallback`, through which
+  C++/WinRT resumes every coroutine (`898d2a3`, was `E_NOTIMPL`); the rest of
+  `DataWriter` (`d6fc5f9`); `MessageWebSocket` with `DataReader` on WinHTTP's
+  WebSocket (`e6e728c`), for the AugLoop session and the speech service; and
+  `MediaCapture` recording 16 kHz mono PCM to a stream (`65140ce`). Checked
+  in the isolated session with Piper speech as the fixture microphone: the
+  Coach pane listens, the AugLoop and speech sockets connect, about 200
+  audio messages stream, the speech socket closes normally, and
+  `Rehearsal.SessionMetrics` reports the session. **Still open:** the
+  Rehearsal Report stays on "Loading Your Rehearsal Report…" and the
+  metrics show `AuthError InvalidToken3`. Coach asks for
+  `service::ssl.live.com::MBI_SSL_SHORT` as an application with no tokens
+  of its own; `6d7a4c3` redeems it through Office's personal account
+  client. That fix is untested: this isolated copy's tokens are kept for the
+  validation prefix, so every token lookup here misses whatever the client.
+  The next check needs a session whose prefix holds the tokens.
+  `tests/winrt-websocket.c` (with `tests/websocket-echo.py`, and wss://) and
+  `tests/winrt-mediacapture.c` pass; Wine's compobj, marshal, wintypes and
+  windows.media tests match the 0.1.35 runner. WebView2 pages can be
+  inspected with the `AdditionalBrowserArguments` policy value `*` set to
+  `--remote-debugging-port=N` (HKLM or HKCU
+  `Software\Policies\Microsoft\Edge\WebView2`); the environment variable
+  does not reach Office's WebView2.
 - **Cameras broke with PipeWire 1.6.12** (`822134b`): it lists sizes as a
   default and a range (`width={ 320, [1, max] }`), which the camera code did
   not read, so the camera had no modes and PowerPoint said it was in use.
