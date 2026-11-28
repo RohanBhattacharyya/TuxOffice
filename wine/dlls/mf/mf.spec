@@ -23,7 +23,7 @@
 @ stub MFCreateASFStreamSelector
 @ stub MFCreateASFStreamingMediaSink
 @ stub MFCreateASFStreamingMediaSinkActivate
-@ stub MFCreateAggregateSource
+@ stdcall MFCreateAggregateSource(ptr ptr)
 @ stub MFCreateAppSourceProxy
 @ stdcall MFCreateAudioRenderer(ptr ptr)
 @ stdcall MFCreateAudioRendererActivate(ptr)
