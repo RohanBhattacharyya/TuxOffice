@@ -1125,6 +1125,14 @@ static LRESULT CALLBACK apartment_wndproc(HWND hWnd, UINT msg, WPARAM wParam, LP
             return 0;
         }
         return DefWindowProcW(hWnd, msg, wParam, lParam);
+    case DM_CONTEXTCALL:
+    {
+        struct context_call *call = (struct context_call *)lParam;
+
+        call->hr = call->callback(call->param);
+        SetEvent(call->done);
+        return 0;
+    }
     case DM_HOSTOBJECT:
     {
         struct apartment *apt = com_get_current_apt();

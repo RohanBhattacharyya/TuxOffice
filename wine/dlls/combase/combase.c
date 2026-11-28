@@ -2529,6 +2529,9 @@ struct thread_context
     IContextCallback IContextCallback_iface;
     IObjContext IObjContext_iface;
     LONG refcount;
+    /* The apartment the context belongs to: an STA's thread, or the MTA. */
+    BOOL multi_threaded;
+    DWORD tid;
 };
 
 static inline struct thread_context *impl_from_IComThreadingInfo(IComThreadingInfo *iface)
@@ -2674,12 +2677,60 @@ static ULONG WINAPI thread_context_callback_Release(IContextCallback *iface)
     return IComThreadingInfo_Release(&context->IComThreadingInfo_iface);
 }
 
+static void CALLBACK context_call_mta(TP_CALLBACK_INSTANCE *instance, void *arg)
+{
+    struct context_call *call = arg;
+
+    call->hr = call->callback(call->param);
+    SetEvent(call->done);
+}
+
+/* Runs the callback in the context's apartment and waits for it, as
+ * C++/WinRT does to resume a coroutine where it was awaited: on the thread of
+ * an STA, through its apartment window, or on a thread of the MTA. */
 static HRESULT WINAPI thread_context_callback_ContextCallback(IContextCallback *iface,
         PFNCONTEXTCALL callback, ComCallData *param, REFIID riid, int method, IUnknown *punk)
 {
-    FIXME("%p, %p, %p, %s, %d, %p\n", iface, callback, param, debugstr_guid(riid), method, punk);
+    struct thread_context *context = impl_from_IContextCallback(iface);
+    struct apartment *current = com_get_current_apt(), *target = NULL;
+    struct context_call call = {.callback = callback, .param = param};
+    DWORD index;
+    HWND hwnd;
+    HRESULT hr;
 
-    return E_NOTIMPL;
+    TRACE("%p, %p, %p, %s, %d, %p\n", iface, callback, param, debugstr_guid(riid), method, punk);
+
+    if (context->multi_threaded ? !current || current->multi_threaded : context->tid == GetCurrentThreadId())
+        return callback(param);
+
+    if (!(call.done = CreateEventW(NULL, TRUE, FALSE, NULL)))
+        return HRESULT_FROM_WIN32(GetLastError());
+
+    if (context->multi_threaded)
+    {
+        if (!TrySubmitThreadpoolCallback(context_call_mta, &call, NULL))
+            hr = HRESULT_FROM_WIN32(GetLastError());
+        else
+            hr = S_OK;
+    }
+    else if (!(target = apartment_findfromtid(context->tid)) || !(hwnd = apartment_getwindow(target)))
+        hr = RPC_E_DISCONNECTED;
+    else if (!PostMessageW(hwnd, DM_CONTEXTCALL, 0, (LPARAM)&call))
+        hr = HRESULT_FROM_WIN32(GetLastError());
+    else
+        hr = S_OK;
+    if (target) apartment_release(target);
+
+    if (SUCCEEDED(hr))
+    {
+        if (current && !current->multi_threaded)
+            hr = CoWaitForMultipleHandles(0, INFINITE, 1, &call.done, &index);
+        else
+            hr = WaitForSingleObject(call.done, INFINITE) ? HRESULT_FROM_WIN32(GetLastError()) : S_OK;
+        if (SUCCEEDED(hr)) hr = call.hr;
+    }
+    CloseHandle(call.done);
+    return hr;
 }
 
 static const IContextCallbackVtbl thread_context_callback_vtbl =
@@ -2825,8 +2876,15 @@ HRESULT WINAPI CoGetContextToken(ULONG_PTR *token)
         /* Context token does not take a reference, it's always zero until the
            interface is explicitly requested with CoGetObjectContext(). */
         context->refcount = 0;
-
         tlsdata->context_token = &context->IObjContext_iface;
+    }
+
+    /* The thread's context is that of the apartment it is in now. */
+    {
+        struct thread_context *context = impl_from_IObjContext(tlsdata->context_token);
+
+        context->multi_threaded = !tlsdata->apt || tlsdata->apt->multi_threaded;
+        context->tid = GetCurrentThreadId();
     }
 
     *token = (ULONG_PTR)tlsdata->context_token;

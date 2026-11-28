@@ -60,6 +60,17 @@ HRESULT open_appidkey_from_clsid(REFCLSID clsid, REGSAM access, HKEY *subkey);
 /* DCOM messages used by the apartment window (not compatible with native) */
 #define DM_EXECUTERPC   (WM_USER + 0) /* WPARAM = 0, LPARAM = (struct dispatch_params *) */
 #define DM_HOSTOBJECT   (WM_USER + 1) /* WPARAM = 0, LPARAM = (struct host_object_params *) */
+#define DM_CONTEXTCALL  (WM_USER + 2) /* WPARAM = 0, LPARAM = (struct context_call *) */
+
+/* A call into another apartment's context, by IContextCallback::ContextCallback. */
+struct tagComCallData;
+struct context_call
+{
+    HRESULT (CALLBACK *callback)(struct tagComCallData *param);
+    struct tagComCallData *param;
+    HRESULT hr;
+    HANDLE done;
+};
 
 #define CHARS_IN_GUID 39
 
