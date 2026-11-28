@@ -28,6 +28,33 @@ crash in `PrefetchAxis::Add`, and cross-app stress testing is in progress.
 
 ## Changes in this session
 
+- **PowerPoint's Record tab records** (from the feature audit: Record > From
+  Beginning / From Current Slide crashed on the `MFCreateAggregateSource`
+  stub). Recording the camera and microphone needed, in order of discovery:
+  the aggregate source (`7d198e5`); an AAC encoder (`f2d9329`, PowerPoint
+  dropped the recording with `MF_E_TRANSCODE_NO_MATCHING_ENCODER`); three
+  MP4 muxing fixes (`0852fb7`: AAC codec data lost, the work queue thread
+  blocked in the muxer, x264enc's 1000-hour offset); capture samples stamped
+  with the system time as on Windows (`c97de11`, PowerPoint subtracts the
+  Record time from camera frames); `MFGetSystemTime` overflowing after 25.6
+  hours of uptime (`3150227`, breaks every MF presentation clock); writer
+  output buffers sized by an audio block, which made Finalize take tens of
+  seconds (`aa9ffe3`); and the H.264 encoder created ahead, as NVENC's first
+  instance takes 2 s inside Wine (in `7d198e5`). Checked in the isolated
+  session with the capture fixture: the slide gets the camera bubble and the
+  embedded `media1.mp4` holds H.264 640x480 (test bars) and AAC with the
+  tone, video from 0.57 s (Record-to-first-frame setup), audio from 0.
+  `tests/mf-aggregate.c`, `tests/mf-record.c` (also resampled to 44.1 kHz,
+  Finalize 0.03 s) and `tests/mf-capture.c` pass; Wine's mfplat,
+  mfreadwrite, mf topology and transform tests match the 0.1.35 runner (the
+  transform run needs the new AAC encoder test skipped: it compares against
+  Windows' bitstream and 88 frames, ours gives 90 and the harness then
+  crashes). The studio's tour pages 2-4 show no illustration (unchecked).
+- **Cameras broke with PipeWire 1.6.12** (`822134b`): it lists sizes as a
+  default and a range (`width={ 320, [1, max] }`), which the camera code did
+  not read, so the camera had no modes and PowerPoint said it was in use.
+  The 0.1.35 runner fails this way on PipeWire's test camera; real webcams
+  through PipeWire may too.
 - **Sign-in prompt kept the code only until OK** (user report): the
   device-code message box hid the code before the browser opened and
   polling started. A sign-in window now stays up for the whole sign-in with
