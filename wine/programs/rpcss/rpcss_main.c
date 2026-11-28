@@ -45,6 +45,7 @@ struct registered_class
     GUID clsid;
     unsigned int cookie;
     PMInterfacePointer object;
+    HANDLE process;  /* the server that registered it */
     unsigned int single_use : 1;
 };
 
@@ -56,6 +57,7 @@ HRESULT __cdecl irpcss_server_register(handle_t h, const GUID *clsid, unsigned i
 {
     struct registered_class *entry;
     static LONG next_cookie;
+    ULONG pid;
 
     if (!(entry = calloc(1, sizeof(*entry))))
         return E_OUTOFMEMORY;
@@ -69,6 +71,8 @@ HRESULT __cdecl irpcss_server_register(handle_t h, const GUID *clsid, unsigned i
     }
     entry->object->ulCntData = object->ulCntData;
     memcpy(&entry->object->abData, object->abData, object->ulCntData);
+    if (!I_RpcBindingInqLocalClientPID(NULL, &pid))
+        entry->process = OpenProcess(SYNCHRONIZE, FALSE, pid);
     *cookie = entry->cookie = InterlockedIncrement(&next_cookie);
 
     EnterCriticalSection(&registered_classes_cs);
@@ -81,6 +85,7 @@ HRESULT __cdecl irpcss_server_register(handle_t h, const GUID *clsid, unsigned i
 static void scm_revoke_class(struct registered_class *_class)
 {
     list_remove(&_class->entry);
+    if (_class->process) CloseHandle(_class->process);
     free(_class->object);
     free(_class);
 }
@@ -108,16 +113,24 @@ HRESULT __cdecl irpcss_server_revoke(handle_t h, unsigned int cookie)
 HRESULT __cdecl irpcss_get_class_object(handle_t h, const GUID *clsid,
         PMInterfacePointer *object)
 {
-    struct registered_class *cur;
+    struct registered_class *cur, *next;
 
     *object = NULL;
 
     EnterCriticalSection(&registered_classes_cs);
 
-    LIST_FOR_EACH_ENTRY(cur, &registered_classes, struct registered_class, entry)
+    LIST_FOR_EACH_ENTRY_SAFE(cur, next, &registered_classes, struct registered_class, entry)
     {
         if (!memcmp(clsid, &cur->clsid, sizeof(*clsid)))
         {
+            /* A server that ended without revoking, as one that crashed,
+             * cannot serve it; forget it so that a new one is started. */
+            if (cur->process && !WaitForSingleObject(cur->process, 0))
+            {
+                WINE_TRACE("server of %s has exited\n", wine_dbgstr_guid(clsid));
+                scm_revoke_class(cur);
+                continue;
+            }
             *object = MIDL_user_allocate(FIELD_OFFSET(MInterfacePointer, abData[cur->object->ulCntData]));
             if (*object)
             {
