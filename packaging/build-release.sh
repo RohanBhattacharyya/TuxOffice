@@ -31,7 +31,9 @@ mkdir -p "$DIST" "$CACHE"
 
 if [[ ${TUXOFFICE_REUSE_RUNNER:-0} != 1 || ! -x $DIST/runner/bin/wine ]]; then
   msg "building the runner in $BUILD_IMAGE (this takes a while)"
-  docker run --rm -v "$ROOT:/src:ro" -v "$CACHE:/cache" -v "$DIST:/out" \
+  # TUXOFFICE_DOCKER_FLAGS can cap the build, as --memory=12g --cpu-shares=256.
+  # shellcheck disable=SC2086
+  docker run --rm ${TUXOFFICE_DOCKER_FLAGS:-} -v "$ROOT:/src:ro" -v "$CACHE:/cache" -v "$DIST:/out" \
     -e OUT_UID="$(id -u)" -e OUT_GID="$(id -g)" "$BUILD_IMAGE" bash /src/packaging/container-build.sh
 fi
 
