@@ -1,6 +1,7 @@
 EXTRADEFS = -D_USERENV_
 MODULE    = userenv.dll
 IMPORTS   = advapi32 bcrypt
+DELAYIMPORTS = ole32
 IMPORTLIB = userenv
 
 EXTRADLLFLAGS = -Wb,--prefer-native

@@ -689,23 +689,208 @@ BOOL WINAPI USERENV_138( int csidl, LPCSTR lnk_dir, LPCSTR lnk_filename,
     return FALSE;
 }
 
+static const WCHAR container_mappings[] =
+    L"Software\\Classes\\Local Settings\\Software\\Microsoft\\Windows\\CurrentVersion\\AppContainer\\Mappings";
+
+/* A profile is its mapping key, HKCU\...\AppContainer\Mappings\<SID> with the
+ * Moniker, DisplayName and Description, and its folder, Packages\<moniker>\AC
+ * under the local application data folder. Processes are not confined. */
+static HRESULT container_key( PSID sid, REGSAM access, BOOL create, HKEY *key, DWORD *disposition )
+{
+    WCHAR *string, *path;
+    LSTATUS status;
+    int len;
+
+    if (!ConvertSidToStringSidW( sid, &string )) return HRESULT_FROM_WIN32( GetLastError() );
+    len = lstrlenW( container_mappings ) + lstrlenW( string ) + 2;
+    if (!(path = HeapAlloc( GetProcessHeap(), 0, len * sizeof(WCHAR) )))
+    {
+        LocalFree( string );
+        return E_OUTOFMEMORY;
+    }
+    swprintf( path, len, L"%s\\%s", container_mappings, string );
+    LocalFree( string );
+    if (create) status = RegCreateKeyExW( HKEY_CURRENT_USER, path, 0, NULL, 0, access, NULL, key, disposition );
+    else status = RegOpenKeyExW( HKEY_CURRENT_USER, path, 0, access, key );
+    HeapFree( GetProcessHeap(), 0, path );
+    return HRESULT_FROM_WIN32( status );
+}
+
+static WCHAR *container_folder( const WCHAR *moniker )
+{
+    WCHAR base[MAX_PATH], *path;
+    DWORD len;
+
+    if (!(len = GetEnvironmentVariableW( L"LOCALAPPDATA", base, ARRAY_SIZE(base) )) || len >= ARRAY_SIZE(base))
+        return NULL;
+    len += lstrlenW( moniker ) + 16;
+    if (!(path = HeapAlloc( GetProcessHeap(), 0, len * sizeof(WCHAR) ))) return NULL;
+    swprintf( path, len, L"%s\\Packages\\%s\\AC", base, moniker );
+    return path;
+}
+
+static void create_folder_path( WCHAR *path )
+{
+    WCHAR *p;
+
+    for (p = path + 3; *p; p++)
+    {
+        if (*p != '\\') continue;
+        *p = 0;
+        CreateDirectoryW( path, NULL );
+        *p = '\\';
+    }
+    CreateDirectoryW( path, NULL );
+}
+
 HRESULT WINAPI CreateAppContainerProfile(PCWSTR container_name, PCWSTR display_name, PCWSTR description,
                                          SID_AND_ATTRIBUTES *capabilities, DWORD capability_count,
-                                         SID **container_sid)
+                                         PSID *container_sid)
 {
-    FIXME("(%s, %s, %s, %p, %ld, %p): stub\n", debugstr_w(container_name), debugstr_w(display_name),
+    WCHAR *folder;
+    DWORD disposition;
+    HKEY key;
+    PSID sid;
+    HRESULT hr;
+
+    TRACE("(%s, %s, %s, %p, %ld, %p)\n", debugstr_w(container_name), debugstr_w(display_name),
           debugstr_w(description), capabilities, capability_count, container_sid);
 
-    return E_NOTIMPL;
+    if (!container_sid || !display_name || !display_name[0] || !description || !description[0])
+        return E_INVALIDARG;
+    *container_sid = NULL;
+    if (FAILED(hr = DeriveAppContainerSidFromAppContainerName( container_name, &sid ))) return hr;
+    if (FAILED(hr = container_key( sid, KEY_ALL_ACCESS, TRUE, &key, &disposition )))
+    {
+        FreeSid( sid );
+        return hr;
+    }
+    if (disposition == REG_OPENED_EXISTING_KEY)
+    {
+        RegCloseKey( key );
+        FreeSid( sid );
+        return HRESULT_FROM_WIN32( ERROR_ALREADY_EXISTS );
+    }
+    RegSetValueExW( key, L"Moniker", 0, REG_SZ, (const BYTE *)container_name, (lstrlenW( container_name ) + 1) * sizeof(WCHAR) );
+    RegSetValueExW( key, L"DisplayName", 0, REG_SZ, (const BYTE *)display_name, (lstrlenW( display_name ) + 1) * sizeof(WCHAR) );
+    RegSetValueExW( key, L"Description", 0, REG_SZ, (const BYTE *)description, (lstrlenW( description ) + 1) * sizeof(WCHAR) );
+    RegCloseKey( key );
+    if ((folder = container_folder( container_name )))
+    {
+        /* The folders Windows makes in AC; programs write to AC\Temp first. */
+        static const WCHAR *const subfolders[] = {L"Temp", L"INetCache", L"INetCookies", L"INetHistory"};
+        WCHAR *path;
+        int i, len = lstrlenW( folder ) + 16;
+
+        create_folder_path( folder );
+        if ((path = HeapAlloc( GetProcessHeap(), 0, len * sizeof(WCHAR) )))
+        {
+            for (i = 0; i < ARRAY_SIZE(subfolders); i++)
+            {
+                swprintf( path, len, L"%s\\%s", folder, subfolders[i] );
+                CreateDirectoryW( path, NULL );
+            }
+            HeapFree( GetProcessHeap(), 0, path );
+        }
+        HeapFree( GetProcessHeap(), 0, folder );
+    }
+    *container_sid = sid;
+    return S_OK;
+}
+
+static void delete_folder_tree( const WCHAR *path )
+{
+    WIN32_FIND_DATAW data;
+    WCHAR *child;
+    HANDLE find;
+    int len = lstrlenW( path ) + MAX_PATH + 2;
+
+    if (!(child = HeapAlloc( GetProcessHeap(), 0, len * sizeof(WCHAR) ))) return;
+    swprintf( child, len, L"%s\\*", path );
+    if ((find = FindFirstFileW( child, &data )) != INVALID_HANDLE_VALUE)
+    {
+        do
+        {
+            if (!wcscmp( data.cFileName, L"." ) || !wcscmp( data.cFileName, L".." )) continue;
+            swprintf( child, len, L"%s\\%s", path, data.cFileName );
+            if ((data.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) &&
+                !(data.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT))
+                delete_folder_tree( child );
+            else
+            {
+                if (data.dwFileAttributes & FILE_ATTRIBUTE_READONLY)
+                    SetFileAttributesW( child, data.dwFileAttributes & ~FILE_ATTRIBUTE_READONLY );
+                if (data.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) RemoveDirectoryW( child );
+                else DeleteFileW( child );
+            }
+        } while (FindNextFileW( find, &data ));
+        FindClose( find );
+    }
+    HeapFree( GetProcessHeap(), 0, child );
+    RemoveDirectoryW( path );
 }
 
 HRESULT WINAPI DeleteAppContainerProfile(PCWSTR container_name)
 {
-    FIXME("(%s): stub\n", debugstr_w(container_name));
+    WCHAR *folder, *end;
+    BOOL existed = FALSE;
+    HKEY key;
+    PSID sid;
+    HRESULT hr;
+
+    TRACE("(%s)\n", debugstr_w(container_name));
 
     if (!container_name || !container_name[0]) return E_INVALIDARG;
-    /* CreateAppContainerProfile never makes one, so there is nothing to delete. */
+    if (FAILED(hr = DeriveAppContainerSidFromAppContainerName( container_name, &sid ))) return hr;
+    if (SUCCEEDED(container_key( sid, DELETE | KEY_ENUMERATE_SUB_KEYS | KEY_QUERY_VALUE | KEY_SET_VALUE, FALSE, &key, NULL )))
+    {
+        RegDeleteTreeW( key, NULL );
+        RegDeleteKeyW( key, L"" );
+        RegCloseKey( key );
+        existed = TRUE;
+    }
+    FreeSid( sid );
+
+    /* Remove Packages\<name> as Windows does, files left in it included; only
+     * for a profile that existed, and a name that stays inside Packages. */
+    if (existed && !wcspbrk( container_name, L"\\/:*?\"<>|" ) &&
+        wcscmp( container_name, L"." ) && wcscmp( container_name, L".." ) &&
+        (folder = container_folder( container_name )))
+    {
+        if ((end = wcsrchr( folder, '\\' ))) *end = 0;  /* drop \AC */
+        delete_folder_tree( folder );
+        HeapFree( GetProcessHeap(), 0, folder );
+    }
     return S_OK;
+}
+
+HRESULT WINAPI GetAppContainerFolderPath(PCWSTR sid_string, PWSTR *path)
+{
+    WCHAR moniker[65], *folder;
+    DWORD size = sizeof(moniker), type;
+    LSTATUS status;
+    HKEY key;
+    PSID sid;
+    HRESULT hr;
+    int len;
+
+    TRACE("(%s, %p)\n", debugstr_w(sid_string), path);
+
+    if (!path) return E_INVALIDARG;
+    *path = NULL;
+    if (!sid_string || !ConvertStringSidToSidW( sid_string, &sid )) return E_INVALIDARG;
+    hr = container_key( sid, KEY_QUERY_VALUE, FALSE, &key, NULL );
+    LocalFree( sid );
+    if (FAILED(hr)) return hr;
+    status = RegQueryValueExW( key, L"Moniker", NULL, &type, (BYTE *)moniker, &size );
+    RegCloseKey( key );
+    if (status || type != REG_SZ) return HRESULT_FROM_WIN32( status ? status : ERROR_INVALID_DATA );
+    moniker[ARRAY_SIZE(moniker) - 1] = 0;
+    if (!(folder = container_folder( moniker ))) return E_OUTOFMEMORY;
+    len = lstrlenW( folder ) + 1;
+    if ((*path = CoTaskMemAlloc( len * sizeof(WCHAR) ))) memcpy( *path, folder, len * sizeof(WCHAR) );
+    HeapFree( GetProcessHeap(), 0, folder );
+    return *path ? S_OK : E_OUTOFMEMORY;
 }
 
 /* An AppContainer SID is S-1-15-2 followed by the first 28 bytes of the SHA-256 hash of
