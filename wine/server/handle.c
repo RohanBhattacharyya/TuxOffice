@@ -768,6 +768,7 @@ DECL_HANDLER(get_security_object)
     const struct sid *owner, *group;
     const struct acl *sacl, *dacl;
     struct acl *label_acl = NULL;
+    struct security_descriptor *default_sd = NULL;
 
     if (req->security_info & SACL_SECURITY_INFORMATION)
         access |= ACCESS_SYSTEM_SECURITY;
@@ -775,6 +776,19 @@ DECL_HANDLER(get_security_object)
     if (!(obj = get_handle_obj( current->process, req->handle, access, NULL ))) return;
 
     sd = obj->ops->get_sd( obj );
+    /* Windows gives an object created without a security descriptor the
+     * default DACL of its creator's token. Objects here keep none, so report
+     * that DACL; Office's sandbox adds its AppContainer to it. */
+    if (!sd && (req->security_info & DACL_SECURITY_INFORMATION) &&
+        (dacl = token_get_default_dacl( current->process->token )) &&
+        (default_sd = mem_alloc( sizeof(*default_sd) + dacl->size )))
+    {
+        memset( default_sd, 0, sizeof(*default_sd) );
+        default_sd->control = SE_DACL_PRESENT;
+        default_sd->dacl_len = dacl->size;
+        memcpy( default_sd + 1, dacl, dacl->size );
+        sd = default_sd;
+    }
     if (sd)
     {
         req_sd.control = sd->control & ~SE_SELF_RELATIVE;
@@ -830,6 +844,7 @@ DECL_HANDLER(get_security_object)
 done:
     release_object( obj );
     free( label_acl );
+    free( default_sd );
 }
 
 struct enum_handle_info
