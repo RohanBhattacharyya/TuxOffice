@@ -2,7 +2,7 @@ MODULE  = windows.security.authentication.onlineid.dll
 UNIXLIB = windows.security.authentication.onlineid.so
 UNIX_CFLAGS = $(SECRET_CFLAGS)
 UNIX_LIBS = $(PTHREAD_LIBS)
-IMPORTS = combase crypt32 ole32 shell32 user32 winhttp
+IMPORTS = combase crypt32 gdi32 ole32 shell32 user32 winhttp
 
 SOURCES = \
 	async.c \

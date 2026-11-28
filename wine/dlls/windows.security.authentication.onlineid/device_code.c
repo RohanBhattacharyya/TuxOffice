@@ -437,78 +437,336 @@ static HRESULT utf8_to_hstring( const char *value, HSTRING *out )
     return hr;
 }
 
-static INIT_ONCE prompt_once = INIT_ONCE_STATIC_INIT;
-static DWORD prompt_tls;
+/* The sign-in window. It stays up while the request polls for the user's
+ * approval: the code is shown large and selectable and put on the clipboard,
+ * the browser opens on the page that takes it, and the window closes by itself
+ * once the sign-in ends. A message box that had to be dismissed before the
+ * browser opened and polling began took the code away just when it was needed. */
+#define PROMPT_COPY     100
+#define PROMPT_BROWSER  101
+#define PROMPT_STATUS   102
+#define PROMPT_CODE     103
+#define PROMPT_URI      104
+#define WM_PROMPT_DONE  (WM_APP + 1)
 
-static BOOL CALLBACK prompt_initialize( INIT_ONCE *once, void *param, void **context )
+struct device_prompt
 {
-    return (prompt_tls = TlsAlloc()) != TLS_OUT_OF_INDEXES;
+    WCHAR code[128];
+    WCHAR uri[1024];       /* the page the code is entered on */
+    WCHAR open_uri[2048];  /* what the browser opens: with the code filled in when offered */
+    HANDLE cancel;         /* the request's; the window closes when it is set */
+    HANDLE declined;       /* set when the user cancels in the window */
+    HANDLE ready;
+    HANDLE thread;
+    HWND window, owner;
+    HFONT font, code_font;
+};
+
+static void prompt_status( struct device_prompt *prompt, const WCHAR *text )
+{
+    SetDlgItemTextW( prompt->window, PROMPT_STATUS, text );
 }
 
-static void CALLBACK prompt_timer( HWND window, UINT message, UINT_PTR timer, DWORD time )
+static BOOL prompt_copy_code( struct device_prompt *prompt )
 {
-    HANDLE cancel = GetPropW( window, L"SodaIdentityCancel" );
+    SIZE_T size = (wcslen( prompt->code ) + 1) * sizeof(WCHAR);
+    HGLOBAL memory;
+    WCHAR *text;
+    BOOL copied = FALSE;
+
+    if (!(memory = GlobalAlloc( GMEM_MOVEABLE, size ))) return FALSE;
+    text = GlobalLock( memory );
+    memcpy( text, prompt->code, size );
+    GlobalUnlock( memory );
+    if (OpenClipboard( prompt->window ))
+    {
+        EmptyClipboard();
+        copied = SetClipboardData( CF_UNICODETEXT, memory ) != NULL;
+        CloseClipboard();
+    }
+    if (!copied) GlobalFree( memory );
+    return copied;
+}
+
+static BOOL prompt_open_browser( struct device_prompt *prompt )
+{
+    return (INT_PTR)ShellExecuteW( NULL, L"open", prompt->open_uri, NULL, NULL, SW_SHOWNORMAL ) > 32;
+}
+
+static void prompt_show_ready( struct device_prompt *prompt, BOOL copied, BOOL opened )
+{
+    if (opened && copied)
+        prompt_status( prompt, L"Your browser is opening the page. The code is on the clipboard: paste it there "
+                       L"with Ctrl+V. This window closes when you have signed in." );
+    else if (opened)
+        prompt_status( prompt, L"Your browser is opening the page. Type the code there. "
+                       L"This window closes when you have signed in." );
+    else if (copied)
+        prompt_status( prompt, L"Open the page in your browser and paste the code with Ctrl+V. "
+                       L"This window closes when you have signed in." );
+    else
+        prompt_status( prompt, L"Open the page in your browser and type the code. "
+                       L"This window closes when you have signed in." );
+}
+
+/* Office may open its own sign-in dialog after the prompt; keep the prompt
+ * owned by the window in front so it stays above it. */
+static void prompt_follow_front( HWND window )
+{
     HWND front = GetForegroundWindow();
     DWORD pid;
 
-    if (cancel && cancelled( cancel ))
-    {
-        EndDialog( window, IDCANCEL );
-        return;
-    }
-    /* Office may open its own sign-in dialog after the prompt; keep the
-     * prompt owned by the window in front so it stays above it. */
     if (front && front != window && GetWindow( window, GW_OWNER ) != front &&
-        GetWindowThreadProcessId( front, &pid ) && pid == GetCurrentProcessId())
+        GetWindowThreadProcessId( front, &pid ) && pid == GetCurrentProcessId() &&
+        !(GetWindowLongW( front, GWL_STYLE ) & WS_CHILD))
     {
         SetWindowLongPtrW( window, GWLP_HWNDPARENT, (LONG_PTR)front );
         SetWindowPos( window, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE );
     }
 }
 
-static LRESULT CALLBACK prompt_hook( int code, WPARAM wparam, LPARAM lparam )
+static LRESULT CALLBACK prompt_proc( HWND window, UINT message, WPARAM wparam, LPARAM lparam )
 {
-    if (code == HCBT_ACTIVATE && !GetPropW( (HWND)wparam, L"SodaIdentityPrompt" ))
+    struct device_prompt *prompt = (struct device_prompt *)GetWindowLongPtrW( window, GWLP_USERDATA );
+
+    switch (message)
     {
-        SetPropW( (HWND)wparam, L"SodaIdentityPrompt", (HANDLE)1 );
-        SetPropW( (HWND)wparam, L"SodaIdentityCancel", TlsGetValue( prompt_tls ) );
-        SetTimer( (HWND)wparam, 1, 100, prompt_timer );
+    case WM_CREATE:
+        prompt = ((CREATESTRUCTW *)lparam)->lpCreateParams;
+        SetWindowLongPtrW( window, GWLP_USERDATA, (LONG_PTR)prompt );
+        return 0;
+    case WM_COMMAND:
+        switch (LOWORD(wparam))
+        {
+        case IDOK:
+        case PROMPT_COPY:
+            if (prompt_copy_code( prompt ))
+                prompt_status( prompt, L"The code is on the clipboard: paste it in your browser with Ctrl+V." );
+            else
+                prompt_status( prompt, L"The code could not be copied; select it and copy it, or type it." );
+            return 0;
+        case PROMPT_BROWSER:
+            if (!prompt_open_browser( prompt ))
+                prompt_status( prompt, L"The browser could not be opened; open the page above yourself." );
+            return 0;
+        case IDCANCEL:
+            SetEvent( prompt->declined );
+            DestroyWindow( window );
+            return 0;
+        }
+        break;
+    case WM_CLOSE:
+        SetEvent( prompt->declined );
+        DestroyWindow( window );
+        return 0;
+    case WM_PROMPT_DONE:
+        DestroyWindow( window );
+        return 0;
+    case WM_TIMER:
+        if (prompt->cancel && cancelled( prompt->cancel )) DestroyWindow( window );
+        else prompt_follow_front( window );
+        return 0;
+    case WM_CTLCOLORSTATIC:
+        if ((HWND)lparam == GetDlgItem( window, PROMPT_CODE ) || (HWND)lparam == GetDlgItem( window, PROMPT_URI ))
+        {
+            SetBkColor( (HDC)wparam, GetSysColor( COLOR_WINDOW ) );
+            SetTextColor( (HDC)wparam, GetSysColor( COLOR_WINDOWTEXT ) );
+            return (LRESULT)GetSysColorBrush( COLOR_WINDOW );
+        }
+        break;
+    case WM_DESTROY:
+        KillTimer( window, 1 );
+        PostQuitMessage( 0 );
+        return 0;
     }
-    return CallNextHookEx( NULL, code, wparam, lparam );
+    return DefWindowProcW( window, message, wparam, lparam );
 }
 
-static HRESULT show_device_prompt( const char *verification_uri, const char *user_code, HANDLE cancel )
+static HWND prompt_control( struct device_prompt *prompt, const WCHAR *class, const WCHAR *text, DWORD style,
+                            DWORD ex_style, int id, int x, int y, int width, int height, HFONT font )
 {
-    WCHAR uri[1024], code[128], message[1400];
-    HHOOK hook = NULL;
+    HWND control = CreateWindowExW( ex_style, class, text, WS_CHILD | WS_VISIBLE | style, x, y, width, height,
+                                    prompt->window, (HMENU)(INT_PTR)id, NULL, NULL );
+    if (control) SendMessageW( control, WM_SETFONT, (WPARAM)font, FALSE );
+    return control;
+}
+
+static DWORD WINAPI prompt_thread( void *arg )
+{
+    static const WCHAR class_name[] = L"Wine.Identity.DeviceSignIn";
+    struct device_prompt *prompt = arg;
+    NONCLIENTMETRICSW metrics = {sizeof(metrics)};
+    WNDCLASSW window_class = {0};
+    TEXTMETRICW text;
+    LOGFONTW code_font;
+    RECT owner_rect, client = {0};
+    int line, margin, width, button, gap, y, code_height, x, cx, cy;
+    UINT dpi;
+    HDC hdc;
+    MSG msg;
+    BOOL copied, opened;
+
+    window_class.lpfnWndProc = prompt_proc;
+    window_class.hCursor = LoadCursorW( NULL, (const WCHAR *)IDC_ARROW );
+    window_class.hbrBackground = GetSysColorBrush( COLOR_BTNFACE );
+    window_class.lpszClassName = class_name;
+    RegisterClassW( &window_class );
+
+    dpi = prompt->owner ? GetDpiForWindow( prompt->owner ) : GetDpiForSystem();
+    if (!dpi) dpi = USER_DEFAULT_SCREEN_DPI;
+    if (!SystemParametersInfoForDpi( SPI_GETNONCLIENTMETRICS, sizeof(metrics), &metrics, 0, dpi ))
+        SystemParametersInfoW( SPI_GETNONCLIENTMETRICS, sizeof(metrics), &metrics, 0 );
+    prompt->font = CreateFontIndirectW( &metrics.lfMessageFont );
+    code_font = metrics.lfMessageFont;
+    code_font.lfHeight = code_font.lfHeight * 9 / 4;
+    code_font.lfWeight = FW_BOLD;
+    prompt->code_font = CreateFontIndirectW( &code_font );
+
+    hdc = GetDC( NULL );
+    SelectObject( hdc, prompt->font );
+    GetTextMetricsW( hdc, &text );
+    line = text.tmHeight + text.tmExternalLeading;
+    SelectObject( hdc, prompt->code_font );
+    GetTextMetricsW( hdc, &text );
+    code_height = text.tmHeight * 3 / 2;
+    ReleaseDC( NULL, hdc );
+    margin = line;
+    width = line * 26;
+    button = line * 7;
+    gap = line / 2;
+
+    prompt->window = CreateWindowExW( WS_EX_DLGMODALFRAME | WS_EX_CONTROLPARENT, class_name,
+                                      L"Microsoft 365 sign-in", WS_POPUP | WS_CAPTION | WS_SYSMENU,
+                                      CW_USEDEFAULT, CW_USEDEFAULT, 100, 100, prompt->owner, NULL, NULL, prompt );
+    if (!prompt->window)
+    {
+        SetEvent( prompt->ready );
+        return 0;
+    }
+    y = margin;
+    prompt_control( prompt, L"STATIC", L"Sign in with your browser. Go to this page:", 0, 0, 0,
+                    margin, y, width, line, prompt->font );
+    y += line + gap / 2;
+    prompt_control( prompt, L"EDIT", prompt->uri, ES_READONLY | ES_AUTOHSCROLL | WS_TABSTOP, WS_EX_CLIENTEDGE,
+                    PROMPT_URI, margin, y, width, line + gap, prompt->font );
+    y += line + gap * 2;
+    prompt_control( prompt, L"STATIC", L"and enter this code:", 0, 0, 0, margin, y, width, line, prompt->font );
+    y += line + gap / 2;
+    prompt_control( prompt, L"EDIT", prompt->code, ES_READONLY | ES_CENTER | WS_TABSTOP, WS_EX_CLIENTEDGE,
+                    PROMPT_CODE, margin, y, width, code_height, prompt->code_font );
+    y += code_height + gap * 2;
+    prompt_control( prompt, L"STATIC", L"", SS_LEFT, 0, PROMPT_STATUS, margin, y, width, line * 3, prompt->font );
+    y += line * 3 + gap * 2;
+    x = margin + width - button * 3 - gap * 2;
+    prompt_control( prompt, L"BUTTON", L"&Copy code", BS_DEFPUSHBUTTON | WS_TABSTOP, 0, PROMPT_COPY,
+                    x, y, button, line * 2, prompt->font );
+    prompt_control( prompt, L"BUTTON", L"&Open browser", BS_PUSHBUTTON | WS_TABSTOP, 0, PROMPT_BROWSER,
+                    x + button + gap, y, button, line * 2, prompt->font );
+    prompt_control( prompt, L"BUTTON", L"Cancel", BS_PUSHBUTTON | WS_TABSTOP, 0, IDCANCEL,
+                    x + (button + gap) * 2, y, button, line * 2, prompt->font );
+    y += line * 2 + margin;
+
+    client.right = width + margin * 2;
+    client.bottom = y;
+    AdjustWindowRectExForDpi( &client, WS_POPUP | WS_CAPTION | WS_SYSMENU, FALSE,
+                              WS_EX_DLGMODALFRAME | WS_EX_CONTROLPARENT, dpi );
+    cx = client.right - client.left;
+    cy = client.bottom - client.top;
+    if (!prompt->owner || !GetWindowRect( prompt->owner, &owner_rect ))
+        SystemParametersInfoW( SPI_GETWORKAREA, 0, &owner_rect, 0 );
+    SetWindowPos( prompt->window, HWND_TOP, owner_rect.left + (owner_rect.right - owner_rect.left - cx) / 2,
+                  owner_rect.top + (owner_rect.bottom - owner_rect.top - cy) / 2, cx, cy, 0 );
+    ShowWindow( prompt->window, SW_SHOW );
+    SetForegroundWindow( prompt->window );
+    SetFocus( GetDlgItem( prompt->window, PROMPT_COPY ) );
+    SetTimer( prompt->window, 1, 200, NULL );
+    SetEvent( prompt->ready );
+
+    copied = prompt_copy_code( prompt );
+    opened = prompt_open_browser( prompt );
+    prompt_show_ready( prompt, copied, opened );
+
+    while (GetMessageW( &msg, NULL, 0, 0 ) > 0)
+    {
+        if (IsDialogMessageW( prompt->window, &msg )) continue;
+        TranslateMessage( &msg );
+        DispatchMessageW( &msg );
+    }
+    DeleteObject( prompt->font );
+    DeleteObject( prompt->code_font );
+    return 0;
+}
+
+static void prompt_finish( struct device_prompt *prompt )
+{
+    if (!prompt) return;
+    if (prompt->thread)
+    {
+        if (prompt->window) PostMessageW( prompt->window, WM_PROMPT_DONE, 0, 0 );
+        WaitForSingleObject( prompt->thread, INFINITE );
+        CloseHandle( prompt->thread );
+    }
+    if (prompt->ready) CloseHandle( prompt->ready );
+    if (prompt->declined) CloseHandle( prompt->declined );
+    free( prompt );
+}
+
+static HRESULT prompt_start( const char *verification_uri, const char *verification_uri_complete,
+                             const char *user_code, HANDLE cancel, struct device_prompt **out )
+{
+    struct device_prompt *prompt;
     HWND owner;
     DWORD pid;
-    int result;
 
-    if (!MultiByteToWideChar( CP_UTF8, MB_ERR_INVALID_CHARS, verification_uri, -1, uri, ARRAY_SIZE(uri) ) ||
-        !MultiByteToWideChar( CP_UTF8, MB_ERR_INVALID_CHARS, user_code, -1, code, ARRAY_SIZE(code) ))
-        return HRESULT_FROM_WIN32( GetLastError() );
-    swprintf( message, ARRAY_SIZE(message),
-              L"Sign in to Microsoft 365 in your browser.\n\nCode: %s\n\nThe browser will open after you continue.", code );
+    *out = NULL;
     if (cancelled( cancel )) return HRESULT_FROM_WIN32( ERROR_CANCELLED );
-    if (!InitOnceExecuteOnce( &prompt_once, prompt_initialize, NULL, NULL ) || !TlsSetValue( prompt_tls, cancel ))
+    if (!(prompt = calloc( 1, sizeof(*prompt) ))) return E_OUTOFMEMORY;
+    if (!MultiByteToWideChar( CP_UTF8, MB_ERR_INVALID_CHARS, verification_uri, -1, prompt->uri, ARRAY_SIZE(prompt->uri) ) ||
+        !MultiByteToWideChar( CP_UTF8, MB_ERR_INVALID_CHARS, user_code, -1, prompt->code, ARRAY_SIZE(prompt->code) ) ||
+        !MultiByteToWideChar( CP_UTF8, MB_ERR_INVALID_CHARS, verification_uri_complete ? verification_uri_complete
+                              : verification_uri, -1, prompt->open_uri, ARRAY_SIZE(prompt->open_uri) ))
+    {
+        free( prompt );
         return HRESULT_FROM_WIN32( GetLastError() );
-    if (!(hook = SetWindowsHookExW( WH_CBT, prompt_hook, NULL, GetCurrentThreadId() )))
-        return HRESULT_FROM_WIN32( GetLastError() );
-    /* The request runs on a worker thread; without an owner the prompt can
+    }
+    prompt->cancel = cancel;
+    /* The request runs on a worker thread; without an owner the window can
      * open behind Office's own sign-in dialog, where nobody sees the code. */
     if ((owner = GetForegroundWindow()) && (!GetWindowThreadProcessId( owner, &pid ) || pid != GetCurrentProcessId()))
         owner = NULL;
     /* Office's own sign-in dialog is a popup of the window in front. */
     if (owner) owner = GetLastActivePopup( owner );
-    result = MessageBoxW( owner, message, L"Microsoft 365 sign-in", MB_OKCANCEL | MB_ICONINFORMATION | MB_SETFOREGROUND );
-    UnhookWindowsHookEx( hook );
-    TlsSetValue( prompt_tls, NULL );
-    if (result != IDOK || cancelled( cancel ))
-        return HRESULT_FROM_WIN32( ERROR_CANCELLED );
-    if ((INT_PTR)ShellExecuteW( NULL, L"open", uri, NULL, NULL, SW_SHOWNORMAL ) <= 32)
-        return HRESULT_FROM_WIN32( ERROR_OPEN_FAILED );
+    prompt->owner = owner;
+    if (!(prompt->declined = CreateEventW( NULL, TRUE, FALSE, NULL )) ||
+        !(prompt->ready = CreateEventW( NULL, TRUE, FALSE, NULL )) ||
+        !(prompt->thread = CreateThread( NULL, 0, prompt_thread, prompt, 0, NULL )))
+    {
+        HRESULT hr = HRESULT_FROM_WIN32( GetLastError() );
+        prompt_finish( prompt );
+        return hr;
+    }
+    WaitForSingleObject( prompt->ready, INFINITE );
+    if (!prompt->window)
+    {
+        prompt_finish( prompt );
+        return E_FAIL;
+    }
+    *out = prompt;
     return S_OK;
+}
+
+/* Waits between polls; TRUE if the request was cancelled or the user cancelled in the window. */
+static BOOL prompt_wait( struct device_prompt *prompt, HANDLE cancel, UINT32 seconds, BOOL *declined )
+{
+    HANDLE handles[2];
+    DWORD count = 0, result;
+
+    if (cancel) handles[count++] = cancel;
+    handles[count++] = prompt->declined;
+    result = WaitForMultipleObjects( count, handles, FALSE, seconds * 1000 );
+    if (result == WAIT_TIMEOUT) return FALSE;
+    if (result == WAIT_OBJECT_0 + count - 1 && !cancelled( cancel )) *declined = TRUE;
+    return TRUE;
 }
 
 /* Decodes the claims of a JSON web token; the signature is not checked. */
@@ -1201,7 +1459,8 @@ HRESULT identity_device_authorize( const GUID *application_id, HSTRING service, 
 {
     char client_id[37], *scopes = NULL, *encoded_scopes = NULL, *body = NULL, *response = NULL;
     char *device_code = NULL, *encoded_code = NULL, *user_code = NULL, *verification_uri = NULL;
-    char *error = NULL;
+    char *verification_uri_complete = NULL, *error = NULL;
+    struct device_prompt *prompt = NULL;
     UINT32 expires = 900, interval = 5, elapsed = 0;
     DWORD status;
     SIZE_T size;
@@ -1299,10 +1558,10 @@ HRESULT identity_device_authorize( const GUID *application_id, HSTRING service, 
         hr = HRESULT_FROM_WIN32( ERROR_CANCELLED );
         goto done;
     }
+    json_string( response, "verification_uri_complete", &verification_uri_complete );
     eagle_trace_native_identity( trace_id, 2, EAGLE_IDENTITY_PROMPT, E_PENDING, __builtin_return_address(0) );
-    hr = show_device_prompt( verification_uri, user_code, cancel );
+    hr = prompt_start( verification_uri, verification_uri_complete, user_code, cancel, &prompt );
     eagle_trace_native_identity( trace_id, 2, EAGLE_IDENTITY_PROMPT, hr, __builtin_return_address(0) );
-    declined = hr == HRESULT_FROM_WIN32( ERROR_CANCELLED ) && !cancelled( cancel );
     if (FAILED(hr)) goto done;
     if (!(encoded_code = form_encode( device_code )))
     {
@@ -1320,8 +1579,7 @@ HRESULT identity_device_authorize( const GUID *application_id, HSTRING service, 
               client_id, encoded_code );
     do
     {
-        if (cancel ? WaitForSingleObject( cancel, interval * 1000 ) == WAIT_OBJECT_0 :
-                     (Sleep( interval * 1000 ), FALSE))
+        if (prompt_wait( prompt, cancel, interval, &declined ))
         {
             hr = HRESULT_FROM_WIN32( ERROR_CANCELLED );
             goto done;
@@ -1382,8 +1640,10 @@ done:
     free( response );
     free( device_code );
     free( encoded_code );
+    prompt_finish( prompt );
     free( user_code );
     free( verification_uri );
+    free( verification_uri_complete );
     free( error );
     end_interactive( owned, declined );
     eagle_trace_native_identity( trace_id, 2, EAGLE_IDENTITY_COMPLETE, hr, __builtin_return_address(0) );
@@ -1762,7 +2022,8 @@ HRESULT identity_msa_authorize( HSTRING client_id, HSTRING service, HSTRING logi
 {
     char client[17], *scopes = NULL, *encoded_scopes = NULL, *body = NULL, *response = NULL;
     char *device_code = NULL, *encoded_code = NULL, *user_code = NULL, *verification_uri = NULL, *error = NULL;
-    char *account = NULL, *username = NULL, *hint = NULL;
+    char *verification_uri_complete = NULL, *account = NULL, *username = NULL, *hint = NULL;
+    struct device_prompt *prompt = NULL;
     UINT32 expires = 900, interval = 5, elapsed = 0;
     BOOL owned = FALSE, waited = FALSE, declined = FALSE;
     DWORD status = 0;
@@ -1812,9 +2073,9 @@ HRESULT identity_msa_authorize( HSTRING client_id, HSTRING service, HSTRING logi
     json_uint( response, "interval", &interval );
     expires = min( max( expires, 60 ), 3600 );
     interval = min( max( interval, 1 ), 60 );
-    hr = show_device_prompt( verification_uri, user_code, cancel );
-    declined = hr == HRESULT_FROM_WIN32( ERROR_CANCELLED ) && !cancelled( cancel );
-    if (FAILED(hr)) goto done;
+    json_string( response, "verification_uri_complete", &verification_uri_complete );
+    if (FAILED(hr = prompt_start( verification_uri, verification_uri_complete, user_code, cancel, &prompt )))
+        goto done;
     if (!(encoded_code = form_encode( device_code )))
     {
         hr = E_OUTOFMEMORY;
@@ -1831,8 +2092,7 @@ HRESULT identity_msa_authorize( HSTRING client_id, HSTRING service, HSTRING logi
               client, encoded_code );
     do
     {
-        if (cancel ? WaitForSingleObject( cancel, interval * 1000 ) == WAIT_OBJECT_0 :
-                     (Sleep( interval * 1000 ), FALSE))
+        if (prompt_wait( prompt, cancel, interval, &declined ))
         {
             hr = HRESULT_FROM_WIN32( ERROR_CANCELLED );
             goto done;
@@ -1876,8 +2136,9 @@ done:
         reply->error = hr;
     }
     free( scopes ); free( encoded_scopes ); free( body ); free( response ); free( device_code );
-    free( encoded_code ); free( user_code ); free( verification_uri ); free( error );
-    free( account ); free( username ); free( hint );
+    prompt_finish( prompt );
+    free( encoded_code ); free( user_code ); free( verification_uri ); free( verification_uri_complete );
+    free( error ); free( account ); free( username ); free( hint );
     end_interactive( owned, declined );
     return hr;
 }
