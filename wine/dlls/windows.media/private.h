@@ -41,11 +41,31 @@
 #define WIDL_using_Windows_Storage_Streams
 #define WIDL_using_Windows_Storage
 #define WIDL_using_Windows_Media_MediaProperties
+#define WIDL_using_Windows_Media_Capture
 #define WIDL_using_Windows_Media_Transcoding
 #include "windows.media.transcoding.h"
+#include "windows.media.mediaproperties.h"
+#include "windows.media.capture.h"
+#include "async_private.h"
 
 extern IActivationFactory *captions_factory;
 extern IActivationFactory *media_transcoder_factory;
+extern IActivationFactory *audio_encoding_properties_factory;
+extern IActivationFactory *media_encoding_profile_factory;
+extern IActivationFactory *media_capture_settings_factory;
+extern IActivationFactory *media_capture_factory;
+
+HRESULT async_action_create( IUnknown *invoker, IUnknown *param, async_operation_callback callback,
+        IAsyncAction **out );
+HRESULT async_operation_boolean_create( IUnknown *invoker, IUnknown *param, async_operation_callback callback,
+        IAsyncOperation_boolean **out );
+HRESULT async_operation_uint32_create( IUnknown *invoker, IUnknown *param, async_operation_callback callback,
+        IAsyncOperation_UINT32 **out );
+HRESULT async_operation_uint32_uint32_create( IUnknown *invoker, IUnknown *param, async_operation_callback callback,
+        IAsyncOperationWithProgress_UINT32_UINT32 **out );
+
+HRESULT audio_encoding_properties_create( const WCHAR *subtype, UINT32 sample_rate, UINT32 channels,
+        UINT32 bits_per_sample, UINT32 bitrate, IAudioEncodingProperties **out );
 
 #define DEFINE_IINSPECTABLE_( pfx, iface_type, impl_type, impl_from, iface_mem, expr )             \
     static inline impl_type *impl_from( iface_type *iface )                                        \
@@ -84,5 +104,7 @@ extern IActivationFactory *media_transcoder_factory;
     }
 #define DEFINE_IINSPECTABLE( pfx, iface_type, impl_type, base_iface )                              \
     DEFINE_IINSPECTABLE_( pfx, iface_type, impl_type, impl_from_##iface_type, iface_type##_iface, &impl->base_iface )
+#define DEFINE_IINSPECTABLE_OUTER( pfx, iface_type, impl_type, outer_iface )                       \
+    DEFINE_IINSPECTABLE_( pfx, iface_type, impl_type, impl_from_##iface_type, iface_type##_iface, impl->outer_iface )
 
 #endif

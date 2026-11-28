@@ -21,9 +21,27 @@
 #endif
 
 import "windows.foundation.idl";
+import "windows.storage.streams.idl";
 
 namespace Windows.Media.Capture {
     typedef enum MediaCategory MediaCategory;
+    typedef enum StreamingCaptureMode StreamingCaptureMode;
+    typedef enum PhotoCaptureSource PhotoCaptureSource;
+    typedef enum MediaStreamType MediaStreamType;
+    typedef enum VideoRotation VideoRotation;
+    typedef enum MediaCaptureSharingMode MediaCaptureSharingMode;
+    typedef enum MediaCaptureMemoryPreference MediaCaptureMemoryPreference;
+
+    interface IMediaCapture;
+    interface IMediaCapture2;
+    interface IMediaCaptureInitializationSettings;
+    interface IMediaCaptureInitializationSettings2;
+    interface IMediaCaptureInitializationSettings3;
+    interface IMediaCaptureInitializationSettings4;
+    interface IMediaCaptureInitializationSettings5;
+    interface IMediaCaptureInitializationSettings6;
+    runtimeclass MediaCapture;
+    runtimeclass MediaCaptureInitializationSettings;
 
     [
         contract(Windows.Foundation.UniversalApiContract, 1.0)
@@ -45,4 +63,226 @@ namespace Windows.Media.Capture {
         [contract(Windows.Foundation.UniversalApiContract, 12.0)]
         VoiceTyping    = 7,
     };
+
+    [contract(Windows.Foundation.UniversalApiContract, 1.0)]
+    enum StreamingCaptureMode
+    {
+        AudioAndVideo = 0,
+        Audio = 1,
+        Video = 2,
+    };
+
+    [contract(Windows.Foundation.UniversalApiContract, 1.0)]
+    enum PhotoCaptureSource
+    {
+        Auto = 0,
+        VideoPreview = 1,
+        Photo = 2,
+    };
+
+    [contract(Windows.Foundation.UniversalApiContract, 1.0)]
+    enum MediaStreamType
+    {
+        VideoPreview = 0,
+        VideoRecord = 1,
+        Audio = 2,
+        Photo = 3,
+        [contract(Windows.Foundation.UniversalApiContract, 1.0)] Metadata = 4,
+    };
+
+    [contract(Windows.Foundation.UniversalApiContract, 1.0)]
+    enum VideoRotation
+    {
+        None = 0,
+        Clockwise90Degrees = 1,
+        Clockwise180Degrees = 2,
+        Clockwise270Degrees = 3,
+    };
+
+    [contract(Windows.Foundation.UniversalApiContract, 5.0)]
+    enum MediaCaptureSharingMode
+    {
+        ExclusiveControl = 0,
+        SharedReadOnly = 1,
+    };
+
+    [contract(Windows.Foundation.UniversalApiContract, 5.0)]
+    enum MediaCaptureMemoryPreference
+    {
+        Auto = 0,
+        Cpu = 1,
+    };
+
+    [
+        contract(Windows.Foundation.UniversalApiContract, 1.0),
+        uuid(2014effb-5cd8-4f08-a314-0d360da59f14)
+    ]
+    delegate HRESULT MediaCaptureFailedEventHandler([in] Windows.Media.Capture.MediaCapture *sender, [in] IInspectable *args);
+
+    [
+        contract(Windows.Foundation.UniversalApiContract, 1.0),
+        uuid(3fae8f2e-4fe1-4ffd-aaba-e1f1337d4e53)
+    ]
+    delegate HRESULT RecordLimitationExceededEventHandler([in] Windows.Media.Capture.MediaCapture *sender);
+
+    [
+        contract(Windows.Foundation.UniversalApiContract, 1.0),
+        exclusiveto(Windows.Media.Capture.MediaCaptureInitializationSettings),
+        uuid(9782ba70-ea65-4900-9356-8ca887726884)
+    ]
+    interface IMediaCaptureInitializationSettings : IInspectable
+    {
+        [propput] HRESULT AudioDeviceId([in] HSTRING value);
+        [propget] HRESULT AudioDeviceId([out, retval] HSTRING *value);
+        [propput] HRESULT VideoDeviceId([in] HSTRING value);
+        [propget] HRESULT VideoDeviceId([out, retval] HSTRING *value);
+        [propput] HRESULT StreamingCaptureMode([in] Windows.Media.Capture.StreamingCaptureMode value);
+        [propget] HRESULT StreamingCaptureMode([out, retval] Windows.Media.Capture.StreamingCaptureMode *value);
+        [propput] HRESULT PhotoCaptureSource([in] Windows.Media.Capture.PhotoCaptureSource value);
+        [propget] HRESULT PhotoCaptureSource([out, retval] Windows.Media.Capture.PhotoCaptureSource *value);
+    }
+
+    /* AudioProcessing is Windows.Media.AudioProcessing: Default 0, Raw 1. */
+    [
+        contract(Windows.Foundation.UniversalApiContract, 1.0),
+        exclusiveto(Windows.Media.Capture.MediaCaptureInitializationSettings),
+        uuid(404e0626-c9dc-43e9-aee4-e6bf1b57b44c)
+    ]
+    interface IMediaCaptureInitializationSettings2 : IInspectable
+    {
+        [propput] HRESULT MediaCategory([in] Windows.Media.Capture.MediaCategory value);
+        [propget] HRESULT MediaCategory([out, retval] Windows.Media.Capture.MediaCategory *value);
+        [propput] HRESULT AudioProcessing([in] INT32 value);
+        [propget] HRESULT AudioProcessing([out, retval] INT32 *value);
+    }
+
+    [
+        contract(Windows.Foundation.UniversalApiContract, 1.0),
+        exclusiveto(Windows.Media.Capture.MediaCaptureInitializationSettings),
+        uuid(4160519d-be48-4730-8104-0cf6e9e97948)
+    ]
+    interface IMediaCaptureInitializationSettings3 : IInspectable
+    {
+        [propput] HRESULT AudioSource([in] IInspectable *value);
+        [propget] HRESULT AudioSource([out, retval] IInspectable **value);
+        [propput] HRESULT VideoSource([in] IInspectable *value);
+        [propget] HRESULT VideoSource([out, retval] IInspectable **value);
+    }
+
+    [
+        contract(Windows.Foundation.UniversalApiContract, 1.0),
+        exclusiveto(Windows.Media.Capture.MediaCaptureInitializationSettings),
+        uuid(f502a537-4cb7-4d28-95ed-4f9f012e0518)
+    ]
+    interface IMediaCaptureInitializationSettings4 : IInspectable
+    {
+        [propget] HRESULT VideoProfile([out, retval] IInspectable **value);
+        [propput] HRESULT VideoProfile([in] IInspectable *value);
+        [propget] HRESULT PreviewMediaDescription([out, retval] IInspectable **value);
+        [propput] HRESULT PreviewMediaDescription([in] IInspectable *value);
+        [propget] HRESULT RecordMediaDescription([out, retval] IInspectable **value);
+        [propput] HRESULT RecordMediaDescription([in] IInspectable *value);
+        [propget] HRESULT PhotoMediaDescription([out, retval] IInspectable **value);
+        [propput] HRESULT PhotoMediaDescription([in] IInspectable *value);
+    }
+
+    [
+        contract(Windows.Foundation.UniversalApiContract, 5.0),
+        exclusiveto(Windows.Media.Capture.MediaCaptureInitializationSettings),
+        uuid(d5a2e3b8-2626-4e94-b7b3-5308a0f64b1a)
+    ]
+    interface IMediaCaptureInitializationSettings5 : IInspectable
+    {
+        [propget] HRESULT SourceGroup([out, retval] IInspectable **value);
+        [propput] HRESULT SourceGroup([in] IInspectable *value);
+        [propget] HRESULT SharingMode([out, retval] Windows.Media.Capture.MediaCaptureSharingMode *value);
+        [propput] HRESULT SharingMode([in] Windows.Media.Capture.MediaCaptureSharingMode value);
+        [propget] HRESULT MemoryPreference([out, retval] Windows.Media.Capture.MediaCaptureMemoryPreference *value);
+        [propput] HRESULT MemoryPreference([in] Windows.Media.Capture.MediaCaptureMemoryPreference value);
+    }
+
+    [
+        contract(Windows.Foundation.UniversalApiContract, 6.0),
+        exclusiveto(Windows.Media.Capture.MediaCaptureInitializationSettings),
+        uuid(b2e26b47-3db1-4d33-ab63-0ffa09056585)
+    ]
+    interface IMediaCaptureInitializationSettings6 : IInspectable
+    {
+        [propget] HRESULT AlwaysPlaySystemShutterSound([out, retval] boolean *value);
+        [propput] HRESULT AlwaysPlaySystemShutterSound([in] boolean value);
+    }
+
+    [
+        contract(Windows.Foundation.UniversalApiContract, 1.0),
+        exclusiveto(Windows.Media.Capture.MediaCapture),
+        uuid(c61afbb4-fb10-4a34-ac18-ca80d9c8e7ee)
+    ]
+    interface IMediaCapture : IInspectable
+    {
+        [overload("InitializeAsync")] HRESULT InitializeAsync([out, retval] Windows.Foundation.IAsyncAction **operation);
+        [overload("InitializeAsync")] HRESULT InitializeWithSettingsAsync(
+            [in] Windows.Media.Capture.MediaCaptureInitializationSettings *settings,
+            [out, retval] Windows.Foundation.IAsyncAction **operation);
+        HRESULT StartRecordToStorageFileAsync([in] IInspectable *profile,
+            [in] IInspectable *file, [out, retval] Windows.Foundation.IAsyncAction **operation);
+        HRESULT StartRecordToStreamAsync([in] IInspectable *profile,
+            [in] Windows.Storage.Streams.IRandomAccessStream *stream, [out, retval] Windows.Foundation.IAsyncAction **operation);
+        HRESULT StartRecordToCustomSinkAsync([in] IInspectable *profile,
+            [in] IInspectable *custom_media_sink, [out, retval] Windows.Foundation.IAsyncAction **operation);
+        HRESULT StartRecordToCustomSinkIdAsync([in] IInspectable *profile,
+            [in] HSTRING custom_sink_activation_id, [in] IInspectable *custom_sink_settings,
+            [out, retval] Windows.Foundation.IAsyncAction **operation);
+        HRESULT StopRecordAsync([out, retval] Windows.Foundation.IAsyncAction **operation);
+        HRESULT CapturePhotoToStorageFileAsync([in] IInspectable *type, [in] IInspectable *file,
+            [out, retval] Windows.Foundation.IAsyncAction **operation);
+        HRESULT CapturePhotoToStreamAsync([in] IInspectable *type, [in] Windows.Storage.Streams.IRandomAccessStream *stream,
+            [out, retval] Windows.Foundation.IAsyncAction **operation);
+        HRESULT AddEffectAsync([in] Windows.Media.Capture.MediaStreamType type, [in] HSTRING effect_activation_id,
+            [in] IInspectable *effect_settings, [out, retval] Windows.Foundation.IAsyncAction **operation);
+        HRESULT ClearEffectsAsync([in] Windows.Media.Capture.MediaStreamType type,
+            [out, retval] Windows.Foundation.IAsyncAction **operation);
+        HRESULT SetEncoderProperty([in] Windows.Media.Capture.MediaStreamType type, [in] GUID property, [in] IInspectable *value);
+        HRESULT GetEncoderProperty([in] Windows.Media.Capture.MediaStreamType type, [in] GUID property, [out, retval] IInspectable **value);
+        [eventadd] HRESULT Failed([in] Windows.Media.Capture.MediaCaptureFailedEventHandler *handler, [out, retval] EventRegistrationToken *token);
+        [eventremove] HRESULT Failed([in] EventRegistrationToken token);
+        [eventadd] HRESULT RecordLimitationExceeded([in] Windows.Media.Capture.RecordLimitationExceededEventHandler *handler, [out, retval] EventRegistrationToken *token);
+        [eventremove] HRESULT RecordLimitationExceeded([in] EventRegistrationToken token);
+        [propget] HRESULT MediaCaptureSettings([out, retval] IInspectable **value);
+        [propget] HRESULT AudioDeviceController([out, retval] IInspectable **value);
+        [propget] HRESULT VideoDeviceController([out, retval] IInspectable **value);
+        HRESULT SetPreviewMirroring([in] boolean value);
+        HRESULT GetPreviewMirroring([out, retval] boolean *value);
+        HRESULT SetPreviewRotation([in] Windows.Media.Capture.VideoRotation value);
+        HRESULT GetPreviewRotation([out, retval] Windows.Media.Capture.VideoRotation *value);
+        HRESULT SetRecordRotation([in] Windows.Media.Capture.VideoRotation value);
+        HRESULT GetRecordRotation([out, retval] Windows.Media.Capture.VideoRotation *value);
+    }
+
+    [
+        activatable(Windows.Foundation.UniversalApiContract, 1.0),
+        contract(Windows.Foundation.UniversalApiContract, 1.0),
+        marshaling_behavior(agile),
+        threading(both)
+    ]
+    runtimeclass MediaCaptureInitializationSettings
+    {
+        [default] interface Windows.Media.Capture.IMediaCaptureInitializationSettings;
+        interface Windows.Media.Capture.IMediaCaptureInitializationSettings2;
+        interface Windows.Media.Capture.IMediaCaptureInitializationSettings3;
+        interface Windows.Media.Capture.IMediaCaptureInitializationSettings4;
+        interface Windows.Media.Capture.IMediaCaptureInitializationSettings5;
+        interface Windows.Media.Capture.IMediaCaptureInitializationSettings6;
+    }
+
+    [
+        activatable(Windows.Foundation.UniversalApiContract, 1.0),
+        contract(Windows.Foundation.UniversalApiContract, 1.0),
+        marshaling_behavior(agile),
+        threading(both)
+    ]
+    runtimeclass MediaCapture
+    {
+        [default] interface Windows.Media.Capture.IMediaCapture;
+        interface Windows.Foundation.IClosable;
+    }
 }

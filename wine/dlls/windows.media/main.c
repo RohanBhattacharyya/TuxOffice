@@ -42,6 +42,14 @@ HRESULT WINAPI DllGetActivationFactory(HSTRING classid, IActivationFactory **fac
         IActivationFactory_QueryInterface( captions_factory, &IID_IActivationFactory, (void **)factory );
     if (!wcscmp( buffer, RuntimeClass_Windows_Media_Transcoding_MediaTranscoder ))
         IActivationFactory_QueryInterface( media_transcoder_factory, &IID_IActivationFactory, (void **)factory );
+    if (!wcscmp( buffer, RuntimeClass_Windows_Media_MediaProperties_AudioEncodingProperties ))
+        IActivationFactory_QueryInterface( audio_encoding_properties_factory, &IID_IActivationFactory, (void **)factory );
+    if (!wcscmp( buffer, RuntimeClass_Windows_Media_MediaProperties_MediaEncodingProfile ))
+        IActivationFactory_QueryInterface( media_encoding_profile_factory, &IID_IActivationFactory, (void **)factory );
+    if (!wcscmp( buffer, RuntimeClass_Windows_Media_Capture_MediaCaptureInitializationSettings ))
+        IActivationFactory_QueryInterface( media_capture_settings_factory, &IID_IActivationFactory, (void **)factory );
+    if (!wcscmp( buffer, RuntimeClass_Windows_Media_Capture_MediaCapture ))
+        IActivationFactory_QueryInterface( media_capture_factory, &IID_IActivationFactory, (void **)factory );
 
     if (*factory) return S_OK;
     return CLASS_E_CLASSNOTAVAILABLE;

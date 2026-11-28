@@ -23,10 +23,22 @@
 
 import "windows.media.closedcaptioning.idl";
 import "windows.media.transcoding.idl";
+import "windows.media.mediaproperties.idl";
+import "windows.media.capture.idl";
 
 namespace Windows.Media.ClosedCaptioning {
     runtimeclass ClosedCaptionProperties;
 }
 namespace Windows.Media.Transcoding {
     runtimeclass MediaTranscoder;
+}
+
+namespace Windows.Media.MediaProperties {
+    runtimeclass AudioEncodingProperties;
+    runtimeclass MediaEncodingProfile;
+}
+
+namespace Windows.Media.Capture {
+    runtimeclass MediaCaptureInitializationSettings;
+    runtimeclass MediaCapture;
 }

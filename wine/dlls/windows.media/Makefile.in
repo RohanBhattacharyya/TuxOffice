@@ -1,8 +1,12 @@
 MODULE  = windows.media.dll
-IMPORTS = combase
+IMPORTS = combase ole32 uuid
 
 SOURCES = \
+	async.c \
+	async_private.idl \
 	captions.c \
 	classes.idl \
 	main.c \
+	mediacapture.c \
+	mediaproperties.c \
 	transcoder.c

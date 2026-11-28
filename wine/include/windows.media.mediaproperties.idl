@@ -33,6 +33,8 @@ namespace Windows.Media.MediaProperties {
     interface IAudioEncodingProperties;
     interface IAudioEncodingProperties2;
     interface IAudioEncodingProperties3;
+    typedef enum AudioEncodingQuality AudioEncodingQuality;
+    typedef enum VideoEncodingQuality VideoEncodingQuality;
     interface IAudioEncodingPropertiesStatics;
     interface IAudioEncodingPropertiesStatics2;
     interface IAudioEncodingPropertiesWithFormatUserData;
@@ -67,6 +69,83 @@ namespace Windows.Media.MediaProperties {
         interface Windows.Foundation.Collections.IIterator<Windows.Foundation.Collections.IKeyValuePair<GUID, IInspectable *> *>;
         interface Windows.Foundation.Collections.IMap<GUID, IInspectable *>;
         interface Windows.Foundation.Collections.IMapView<GUID, IInspectable *>;
+    }
+
+    [contract(Windows.Foundation.UniversalApiContract, 1.0)]
+    enum AudioEncodingQuality
+    {
+        Auto = 0,
+        High = 1,
+        Medium = 2,
+        Low = 3,
+    };
+
+    [contract(Windows.Foundation.UniversalApiContract, 1.0)]
+    enum VideoEncodingQuality
+    {
+        Auto = 0,
+        HD1080p = 1,
+        HD720p = 2,
+        Wvga = 3,
+        Ntsc = 4,
+        Pal = 5,
+        Vga = 6,
+        Qvga = 7,
+        [contract(Windows.Foundation.UniversalApiContract, 1.0)] Uhd2160p = 8,
+        [contract(Windows.Foundation.UniversalApiContract, 1.0)] Uhd4320p = 9,
+    };
+
+    [
+        contract(Windows.Foundation.UniversalApiContract, 1.0),
+        exclusiveto(Windows.Media.MediaProperties.AudioEncodingProperties),
+        uuid(0cad332c-ebe9-4527-b36d-e42a13cf38db)
+    ]
+    interface IAudioEncodingPropertiesStatics : IInspectable
+    {
+        HRESULT CreateAac([in] UINT32 sample_rate, [in] UINT32 channel_count, [in] UINT32 bitrate,
+            [out, retval] Windows.Media.MediaProperties.AudioEncodingProperties **value);
+        HRESULT CreateAacAdts([in] UINT32 sample_rate, [in] UINT32 channel_count, [in] UINT32 bitrate,
+            [out, retval] Windows.Media.MediaProperties.AudioEncodingProperties **value);
+        HRESULT CreateMp3([in] UINT32 sample_rate, [in] UINT32 channel_count, [in] UINT32 bitrate,
+            [out, retval] Windows.Media.MediaProperties.AudioEncodingProperties **value);
+        HRESULT CreatePcm([in] UINT32 sample_rate, [in] UINT32 channel_count, [in] UINT32 bits_per_sample,
+            [out, retval] Windows.Media.MediaProperties.AudioEncodingProperties **value);
+        HRESULT CreateWma([in] UINT32 sample_rate, [in] UINT32 channel_count, [in] UINT32 bitrate,
+            [out, retval] Windows.Media.MediaProperties.AudioEncodingProperties **value);
+    }
+
+    [
+        contract(Windows.Foundation.UniversalApiContract, 1.0),
+        exclusiveto(Windows.Media.MediaProperties.MediaEncodingProfile),
+        uuid(197f352c-2ede-4a45-a896-817a4854f8fe)
+    ]
+    interface IMediaEncodingProfileStatics : IInspectable
+    {
+        HRESULT CreateM4a([in] Windows.Media.MediaProperties.AudioEncodingQuality quality,
+            [out, retval] Windows.Media.MediaProperties.MediaEncodingProfile **value);
+        HRESULT CreateMp3([in] Windows.Media.MediaProperties.AudioEncodingQuality quality,
+            [out, retval] Windows.Media.MediaProperties.MediaEncodingProfile **value);
+        HRESULT CreateWma([in] Windows.Media.MediaProperties.AudioEncodingQuality quality,
+            [out, retval] Windows.Media.MediaProperties.MediaEncodingProfile **value);
+        HRESULT CreateMp4([in] Windows.Media.MediaProperties.VideoEncodingQuality quality,
+            [out, retval] Windows.Media.MediaProperties.MediaEncodingProfile **value);
+        HRESULT CreateWmv([in] Windows.Media.MediaProperties.VideoEncodingQuality quality,
+            [out, retval] Windows.Media.MediaProperties.MediaEncodingProfile **value);
+        HRESULT CreateFromFileAsync([in] IInspectable *file, [out, retval] IInspectable **operation);
+        HRESULT CreateFromStreamAsync([in] IInspectable *stream, [out, retval] IInspectable **operation);
+    }
+
+    [
+        contract(Windows.Foundation.UniversalApiContract, 1.0),
+        exclusiveto(Windows.Media.MediaProperties.MediaEncodingProfile),
+        uuid(ce8de74f-6af4-4288-8fe2-79adf1f79a43)
+    ]
+    interface IMediaEncodingProfileStatics2 : IInspectable
+    {
+        HRESULT CreateWav([in] Windows.Media.MediaProperties.AudioEncodingQuality quality,
+            [out, retval] Windows.Media.MediaProperties.MediaEncodingProfile **value);
+        HRESULT CreateAvi([in] Windows.Media.MediaProperties.VideoEncodingQuality quality,
+            [out, retval] Windows.Media.MediaProperties.MediaEncodingProfile **value);
     }
 
     [
@@ -170,7 +249,7 @@ namespace Windows.Media.MediaProperties {
         activatable(Windows.Foundation.UniversalApiContract, 1.0),
         contract(Windows.Foundation.UniversalApiContract, 1.0),
         marshaling_behavior(agile),
-        /* static(Windows.Media.MediaProperties.IAudioEncodingPropertiesStatics, Windows.Foundation.UniversalApiContract, 1.0), */
+        static(Windows.Media.MediaProperties.IAudioEncodingPropertiesStatics, Windows.Foundation.UniversalApiContract, 1.0),
         /* static(Windows.Media.MediaProperties.IAudioEncodingPropertiesStatics2, Windows.Foundation.UniversalApiContract, 4.0), */
         threading(both)
     ]
@@ -200,8 +279,8 @@ namespace Windows.Media.MediaProperties {
         activatable(Windows.Foundation.UniversalApiContract, 1.0),
         contract(Windows.Foundation.UniversalApiContract, 1.0),
         marshaling_behavior(agile),
-        /* static(Windows.Media.MediaProperties.IMediaEncodingProfileStatics, Windows.Foundation.UniversalApiContract, 1.0), */
-        /* static(Windows.Media.MediaProperties.IMediaEncodingProfileStatics2, Windows.Foundation.UniversalApiContract, 1.0), */
+        static(Windows.Media.MediaProperties.IMediaEncodingProfileStatics, Windows.Foundation.UniversalApiContract, 1.0),
+        static(Windows.Media.MediaProperties.IMediaEncodingProfileStatics2, Windows.Foundation.UniversalApiContract, 1.0),
         /* static(Windows.Media.MediaProperties.IMediaEncodingProfileStatics3, Windows.Foundation.UniversalApiContract, 4.0), */
         threading(mta)
     ]
