@@ -133,6 +133,10 @@ base=$(git -C "$SRC" log --format=%H --grep='^soda' -n1 -- .)
 mapfile -t dlls < <( { git -C "$SRC" diff --relative --name-only "$base" -- dlls; git -C "$SRC" diff --relative --name-only -- dlls;
                        git -C "$SRC" ls-files --others --exclude-standard -- dlls; } |
                      cut -d/ -f2 | grep -v '^Makefile' | sort -u)
+# Programs too (rpcss forgets the class objects of servers that exited).
+mapfile -t programs < <( { git -C "$SRC" diff --relative --name-only "$base" -- programs; git -C "$SRC" diff --relative --name-only -- programs;
+                           git -C "$SRC" ls-files --others --exclude-standard -- programs; } |
+                         cut -d/ -f2 | grep -v '^Makefile' | sort -u)
 # The generated server protocol version also lives in ntdll's Unix client.
 # Shared-memory layout changes must ship a matching client and server.
 protocol_changed=0
@@ -142,10 +146,11 @@ if ! git -C "$SRC" diff --quiet "$base" -- server/protocol.def; then
 fi
 server_changed=0
 git -C "$SRC" diff --quiet "$base" -- server || server_changed=1
-(( ${#dlls[@]} || server_changed )) || { echo "no modules changed since the soda commit" >&2; exit 1; }
-echo ":: overlay build for: ${dlls[*]}"
+(( ${#dlls[@]} || ${#programs[@]} || server_changed )) || { echo "no modules changed since the soda commit" >&2; exit 1; }
+echo ":: overlay build for: ${dlls[*]} ${programs[*]}"
 make -j"$(nproc)" __tooldeps__ >/dev/null
 for d in "${dlls[@]}"; do make -j"$(nproc)" "dlls/$d/all"; done
+for p in "${programs[@]}"; do make -j"$(nproc)" "programs/$p/all"; done
 if ((server_changed)); then make -j"$(nproc)" server/wineserver; fi
 if ((protocol_changed)); then build_unix32_ntdll; fi
 
@@ -173,6 +178,17 @@ for d in "${dlls[@]}"; do
   # Unix halves are named after the module (winewayland.drv -> winewayland.so).
   for so in "dlls/$d"/*.so; do
     [[ -f $so ]] && install -m 0755 "$so" "$OUT.tmp/lib/wine/x86_64-unix/$(basename "$so")"
+  done
+done
+for p in "${programs[@]}"; do
+  shopt -s nullglob
+  built=("programs/$p/x86_64-windows/"*.exe)
+  shopt -u nullglob
+  ((${#built[@]})) || missing+=("$p")
+  for arch in x86_64 i386; do
+    for exe in "programs/$p/$arch-windows/"*.exe; do
+      [[ -f $exe ]] && install -m 0644 "$exe" "$OUT.tmp/lib/wine/$arch-windows/$(basename "$exe")"
+    done
   done
 done
 if ((${#missing[@]})); then
