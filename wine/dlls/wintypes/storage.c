@@ -261,6 +261,8 @@ struct data_writer
     IBuffer *buffer;
     byte *data;
     BOOL storing;
+    UnicodeEncoding encoding;
+    ByteOrder byte_order;
 };
 
 static HRESULT data_writer_async_complete(struct data_writer *impl);
@@ -399,38 +401,61 @@ static HRESULT WINAPI data_writer_GetTrustLevel(IDataWriter *iface, TrustLevel *
 
 static HRESULT WINAPI data_writer_get_UnstoredBufferLength(IDataWriter *iface, UINT32 *value)
 {
-    FIXME("iface %p, value %p stub!\n", iface, value);
-    return E_NOTIMPL;
+    struct data_writer *impl = impl_from_IDataWriter(iface);
+
+    TRACE("iface %p, value %p.\n", iface, value);
+
+    *value = 0;
+    return impl->buffer ? IBuffer_get_Length(impl->buffer, value) : S_OK;
 }
 
 static HRESULT WINAPI data_writer_get_UnicodeEncoding(IDataWriter *iface, UnicodeEncoding *value)
 {
-    FIXME("iface %p, value %p stub!\n", iface, value);
-    return E_NOTIMPL;
+    *value = impl_from_IDataWriter(iface)->encoding;
+    return S_OK;
 }
 
 static HRESULT WINAPI data_writer_put_UnicodeEncoding(IDataWriter *iface, UnicodeEncoding value)
 {
-    FIXME("iface %p, value %u stub!\n", iface, value);
-    return E_NOTIMPL;
+    TRACE("iface %p, value %u.\n", iface, value);
+    impl_from_IDataWriter(iface)->encoding = value;
+    return S_OK;
 }
 
 static HRESULT WINAPI data_writer_get_ByteOrder(IDataWriter *iface, ByteOrder *value)
 {
-    FIXME("iface %p, value %p stub!\n", iface, value);
-    return E_NOTIMPL;
+    *value = impl_from_IDataWriter(iface)->byte_order;
+    return S_OK;
 }
 
 static HRESULT WINAPI data_writer_put_ByteOrder(IDataWriter *iface, ByteOrder value)
 {
-    FIXME("iface %p, value %u stub!\n", iface, value);
-    return E_NOTIMPL;
+    TRACE("iface %p, value %u.\n", iface, value);
+    impl_from_IDataWriter(iface)->byte_order = value;
+    return S_OK;
+}
+
+/* Appends to the unstored buffer, in the writer's byte order when ordered. */
+static HRESULT data_writer_append(struct data_writer *impl, const void *value, UINT32 size, BOOL ordered)
+{
+    const BYTE *src = value;
+    UINT32 pos = 0, i;
+    HRESULT hr;
+
+    if (FAILED(hr = data_writer_init_buffer(impl, size)))
+        return hr;
+    IBuffer_get_Length(impl->buffer, &pos);
+    if (ordered && impl->byte_order == ByteOrder_BigEndian)
+        for (i = 0; i < size; i++) impl->data[pos + i] = src[size - 1 - i];
+    else
+        memcpy(&impl->data[pos], src, size);
+    return IBuffer_put_Length(impl->buffer, pos + size);
 }
 
 static HRESULT WINAPI data_writer_WriteByte(IDataWriter *iface, BYTE value)
 {
-    FIXME("iface %p, value %u stub!\n", iface, value);
-    return E_NOTIMPL;
+    TRACE("iface %p, value %u.\n", iface, value);
+    return data_writer_append(impl_from_IDataWriter(iface), &value, 1, FALSE);
 }
 
 static HRESULT WINAPI data_writer_WriteBytes(IDataWriter *iface, UINT32 value_size, BYTE *value)
@@ -451,100 +476,156 @@ static HRESULT WINAPI data_writer_WriteBytes(IDataWriter *iface, UINT32 value_si
     return hr;
 }
 
-static HRESULT WINAPI data_writer_WriteBuffer(IDataWriter *iface, IBuffer *buffer)
-{
-    FIXME("iface %p, buffer %p stub!\n", iface, buffer);
-    return E_NOTIMPL;
-}
-
 static HRESULT WINAPI data_writer_WriteBufferRange(IDataWriter *iface, IBuffer *buffer, UINT32 start, UINT32 count)
 {
-    FIXME("iface %p, buffer %p, start %u, count %u stub!\n", iface, buffer, start, count);
-    return E_NOTIMPL;
+    struct data_writer *impl = impl_from_IDataWriter(iface);
+    IBufferByteAccess *access;
+    UINT32 length = 0;
+    byte *data;
+    HRESULT hr;
+
+    TRACE("iface %p, buffer %p, start %u, count %u.\n", iface, buffer, start, count);
+
+    if (!buffer) return E_POINTER;
+    if (FAILED(hr = IBuffer_get_Length(buffer, &length))) return hr;
+    if (start > length || count > length - start) return E_BOUNDS;
+    if (FAILED(hr = IBuffer_QueryInterface(buffer, &IID_IBufferByteAccess, (void **)&access))) return hr;
+    if (SUCCEEDED(hr = IBufferByteAccess_Buffer(access, &data)))
+        hr = data_writer_append(impl, data + start, count, FALSE);
+    IBufferByteAccess_Release(access);
+    return hr;
 }
+
+static HRESULT WINAPI data_writer_WriteBuffer(IDataWriter *iface, IBuffer *buffer)
+{
+    UINT32 length = 0;
+    HRESULT hr;
+
+    TRACE("iface %p, buffer %p.\n", iface, buffer);
+
+    if (!buffer) return E_POINTER;
+    if (FAILED(hr = IBuffer_get_Length(buffer, &length))) return hr;
+    return data_writer_WriteBufferRange(iface, buffer, 0, length);
+}
+
 
 static HRESULT WINAPI data_writer_WriteBoolean(IDataWriter *iface, boolean value)
 {
-    FIXME("iface %p, value %u stub!\n", iface, value);
-    return E_NOTIMPL;
+    BYTE byte = !!value;
+    TRACE("iface %p, value %u.\n", iface, value);
+    return data_writer_append(impl_from_IDataWriter(iface), &byte, 1, FALSE);
 }
 
 static HRESULT WINAPI data_writer_WriteGuid(IDataWriter *iface, GUID value)
 {
-    FIXME("iface %p, value %s stub!\n", iface, debugstr_guid(&value));
-    return E_NOTIMPL;
+    struct data_writer *impl = impl_from_IDataWriter(iface);
+    HRESULT hr;
+
+    TRACE("iface %p, value %s.\n", iface, debugstr_guid(&value));
+
+    if (FAILED(hr = data_writer_append(impl, &value.Data1, sizeof(value.Data1), TRUE))) return hr;
+    if (FAILED(hr = data_writer_append(impl, &value.Data2, sizeof(value.Data2), TRUE))) return hr;
+    if (FAILED(hr = data_writer_append(impl, &value.Data3, sizeof(value.Data3), TRUE))) return hr;
+    return data_writer_append(impl, value.Data4, sizeof(value.Data4), FALSE);
 }
 
 static HRESULT WINAPI data_writer_WriteInt16(IDataWriter *iface, INT16 value)
 {
-    FIXME("iface %p, value %u stub!\n", iface, value);
-    return E_NOTIMPL;
+    TRACE("iface %p.\n", iface);
+    return data_writer_append(impl_from_IDataWriter(iface), &value, sizeof(value), TRUE);
 }
 
 static HRESULT WINAPI data_writer_WriteInt32(IDataWriter *iface, INT32 value)
 {
-    FIXME("iface %p, value %u stub!\n", iface, value);
-    return E_NOTIMPL;
+    TRACE("iface %p.\n", iface);
+    return data_writer_append(impl_from_IDataWriter(iface), &value, sizeof(value), TRUE);
 }
 
 static HRESULT WINAPI data_writer_WriteInt64(IDataWriter *iface, INT64 value)
 {
-    FIXME("iface %p, value %I64d stub!\n", iface, value);
-    return E_NOTIMPL;
+    TRACE("iface %p.\n", iface);
+    return data_writer_append(impl_from_IDataWriter(iface), &value, sizeof(value), TRUE);
 }
 
 static HRESULT WINAPI data_writer_WriteUInt16(IDataWriter *iface, UINT16 value)
 {
-    FIXME("iface %p, value %u stub!\n", iface, value);
-    return E_NOTIMPL;
+    TRACE("iface %p.\n", iface);
+    return data_writer_append(impl_from_IDataWriter(iface), &value, sizeof(value), TRUE);
 }
 
 static HRESULT WINAPI data_writer_WriteUInt32(IDataWriter *iface, UINT32 value)
 {
-    FIXME("iface %p, value %u stub!\n", iface, value);
-    return E_NOTIMPL;
+    TRACE("iface %p.\n", iface);
+    return data_writer_append(impl_from_IDataWriter(iface), &value, sizeof(value), TRUE);
 }
 
 static HRESULT WINAPI data_writer_WriteUInt64(IDataWriter *iface, UINT64 value)
 {
-    FIXME("iface %p, value %I64u stub!\n", iface, value);
-    return E_NOTIMPL;
+    TRACE("iface %p.\n", iface);
+    return data_writer_append(impl_from_IDataWriter(iface), &value, sizeof(value), TRUE);
 }
 
 static HRESULT WINAPI data_writer_WriteSingle(IDataWriter *iface, FLOAT value)
 {
-    FIXME("iface %p, value %.7f stub!\n", iface, value);
-    return E_NOTIMPL;
+    TRACE("iface %p.\n", iface);
+    return data_writer_append(impl_from_IDataWriter(iface), &value, sizeof(value), TRUE);
 }
 
 static HRESULT WINAPI data_writer_WriteDouble(IDataWriter *iface, DOUBLE value)
 {
-    FIXME("iface %p, value %.15f stub!\n", iface, value);
-    return E_NOTIMPL;
+    TRACE("iface %p.\n", iface);
+    return data_writer_append(impl_from_IDataWriter(iface), &value, sizeof(value), TRUE);
 }
 
 static HRESULT WINAPI data_writer_WriteDateTime(IDataWriter *iface, DateTime value)
 {
-    FIXME("iface %p, value %I64u stub!\n", iface, value.UniversalTime);
-    return E_NOTIMPL;
+    TRACE("iface %p.\n", iface);
+    return data_writer_append(impl_from_IDataWriter(iface), &value, sizeof(value), TRUE);
 }
 
 static HRESULT WINAPI data_writer_WriteTimeSpan(IDataWriter *iface, TimeSpan value)
 {
-    FIXME("iface %p, value %I64u stub!\n", iface, value.Duration);
-    return E_NOTIMPL;
+    TRACE("iface %p.\n", iface);
+    return data_writer_append(impl_from_IDataWriter(iface), &value, sizeof(value), TRUE);
+}
+
+/* Strings are counted in the encoding's code units: bytes for UTF-8. */
+static HRESULT data_writer_encode(struct data_writer *impl, HSTRING value, BOOL write, UINT32 *code_unit_count)
+{
+    UINT32 length, size, i;
+    const WCHAR *str = WindowsGetStringRawBuffer(value, &length);
+    HRESULT hr = S_OK;
+    BYTE *bytes;
+
+    if (impl->encoding == UnicodeEncoding_Utf8)
+        size = WideCharToMultiByte(CP_UTF8, 0, str, length, NULL, 0, NULL, NULL);
+    else
+        size = length * 2;
+    *code_unit_count = impl->encoding == UnicodeEncoding_Utf8 ? size : length;
+    if (!write || !size) return S_OK;
+
+    if (!(bytes = malloc(size))) return E_OUTOFMEMORY;
+    if (impl->encoding == UnicodeEncoding_Utf8)
+        WideCharToMultiByte(CP_UTF8, 0, str, length, (char *)bytes, size, NULL, NULL);
+    else if (impl->encoding == UnicodeEncoding_Utf16LE)
+        for (i = 0; i < length; i++) { bytes[2 * i] = str[i] & 0xff; bytes[2 * i + 1] = str[i] >> 8; }
+    else
+        for (i = 0; i < length; i++) { bytes[2 * i] = str[i] >> 8; bytes[2 * i + 1] = str[i] & 0xff; }
+    hr = data_writer_append(impl, bytes, size, FALSE);
+    free(bytes);
+    return hr;
 }
 
 static HRESULT WINAPI data_writer_WriteString(IDataWriter *iface, HSTRING value, UINT32 *code_unit_count)
 {
-    FIXME("iface %p, value %p, code_unit_count %p stub!\n", iface, value, code_unit_count);
-    return E_NOTIMPL;
+    TRACE("iface %p, value %s, code_unit_count %p.\n", iface, debugstr_hstring(value), code_unit_count);
+    return data_writer_encode(impl_from_IDataWriter(iface), value, TRUE, code_unit_count);
 }
 
 static HRESULT WINAPI data_writer_MeasureString(IDataWriter *iface, HSTRING value, UINT32 *code_unit_count)
 {
-    FIXME("iface %p, value %p, code_unit_count %p stub!\n", iface, value, code_unit_count);
-    return E_NOTIMPL;
+    TRACE("iface %p, value %s, code_unit_count %p.\n", iface, debugstr_hstring(value), code_unit_count);
+    return data_writer_encode(impl_from_IDataWriter(iface), value, FALSE, code_unit_count);
 }
 
 static HRESULT data_writer_async_complete(struct data_writer *impl)
@@ -585,14 +666,14 @@ static HRESULT WINAPI data_writer_FlushAsync(IDataWriter *iface, IAsyncOperation
 {
     struct data_writer *impl = impl_from_IDataWriter(iface);
 
-    FIXME("iface %p, operation %p stub!\n", iface, operation);
+    TRACE("iface %p, operation %p.\n", iface, operation);
 
     *operation = NULL;
 
     if (!impl->stream)
         return HRESULT_FROM_WIN32(ERROR_INVALID_OPERATION);
 
-    return E_NOTIMPL;
+    return IOutputStream_FlushAsync(impl->stream, operation);
 }
 
 static HRESULT WINAPI data_writer_DetachBuffer(IDataWriter *iface, IBuffer **buffer)
@@ -674,6 +755,8 @@ static HRESULT data_writer_create(IOutputStream *output_stream, IDataWriter **ou
     impl->IDataWriter_iface.lpVtbl = &data_writer_vtbl;
     impl->stream = output_stream;
     impl->ref = 1;
+    impl->encoding = UnicodeEncoding_Utf8;
+    impl->byte_order = ByteOrder_BigEndian;
 
     if (FAILED(hr = data_writer_init_buffer(impl, 0)))
     {
