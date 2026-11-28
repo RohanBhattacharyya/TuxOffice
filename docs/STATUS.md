@@ -28,6 +28,16 @@ crash in `PrefetchAxis::Add`, and cross-app stress testing is in progress.
 
 ## Changes in this session
 
+- **Sign-in prompt kept the code only until OK** (user report): the
+  device-code message box hid the code before the browser opened and
+  polling started. A sign-in window now stays up for the whole sign-in with
+  the address, the code (large, selectable, copied to the clipboard), Copy
+  code / Open browser / Cancel, and a status line; the browser opens at once
+  (on `verification_uri_complete` when sent) and the window closes when the
+  sign-in ends. Checked in the isolated session on the personal-account
+  path: window shown over Office's dialog, clipboard holds the code (read
+  back from another Wine process), Cancel closes it and Office's dialog. Not
+  yet seen through a completed sign-in (needs a person to approve).
 - **Word closed itself opening a document from OneDrive** (personal
   OneDrive; the downloaded copy opened fine). After the download Word read
   the document through Office's cloud cache (Csi) and found its stream
