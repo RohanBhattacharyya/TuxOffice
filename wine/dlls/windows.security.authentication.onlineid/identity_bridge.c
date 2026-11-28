@@ -15,6 +15,9 @@
 #include "winternl.h"
 #include "unixlib.h"
 #include "eagle_identity_trace.h"
+#include "wine/debug.h"
+
+WINE_DEFAULT_DEBUG_CHANNEL(onlineid);
 
 #define BRIDGE_MAGIC 0x31424953
 #define BRIDGE_VERSION 1
@@ -173,6 +176,30 @@ static HRESULT utf8_to_hstring( const BYTE *value, UINT32 size, HSTRING *out )
     return hr;
 }
 
+/* Personal account tickets ("service::ssl.live.com::MBI_SSL_SHORT") come from
+ * the signed-in Microsoft account whatever application asks: on Windows the
+ * account's provider issues them. PowerPoint's Presenter Coach asks for one
+ * as an application of its own, which has no tokens here. */
+static BOOL msa_service_scopes( HSTRING scopes, HSTRING authority )
+{
+    const WCHAR *value = WindowsGetStringRawBuffer( authority, NULL );
+
+    return value && !wcsicmp( value, L"consumers" ) && wcsstr( WindowsGetStringRawBuffer( scopes, NULL ), L"service::" );
+}
+
+static HRESULT msa_account_token( HSTRING scopes, HSTRING login_hint, HANDLE cancel, struct identity_reply *reply )
+{
+    /* Office's personal account client, the one a personal account sign-in stores. */
+    HSTRING client;
+    HRESULT hr;
+
+    if (FAILED(hr = WindowsCreateString( L"00000000480728C5", 16, &client ))) return hr;
+    hr = identity_msa_get_token( client, scopes, login_hint, cancel, reply );
+    WindowsDeleteString( client );
+    TRACE( "personal account ticket -> %#lx\n", hr );
+    return hr;
+}
+
 static HRESULT device_authorize_client( HSTRING client_id, HSTRING scopes, HSTRING authority,
                                        HSTRING account_id, HSTRING login_hint, BOOL silent, BOOL force, HANDLE cancel,
                                        struct identity_reply *reply )
@@ -195,7 +222,13 @@ static HRESULT device_authorize_client( HSTRING client_id, HSTRING scopes, HSTRI
     guid_string[37] = '}';
     guid_string[38] = 0;
     if (FAILED(hr = CLSIDFromString( guid_string, &application_id ))) return hr;
-    if (silent) return identity_device_get_token( &application_id, scopes, authority, account_id, login_hint, cancel, reply );
+    if (silent)
+    {
+        hr = identity_device_get_token( &application_id, scopes, authority, account_id, login_hint, cancel, reply );
+        if (hr == HRESULT_FROM_NT( 0xc0000034 ) && msa_service_scopes( scopes, authority ))
+            hr = msa_account_token( scopes, login_hint, cancel, reply );
+        return hr;
+    }
     return identity_device_authorize( &application_id, scopes, authority, login_hint, force, cancel, reply );
 }
 
