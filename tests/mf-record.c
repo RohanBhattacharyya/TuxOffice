@@ -4,7 +4,7 @@
  * H.264 video and AAC audio. Without an AAC encoder the recording was dropped
  * when it stopped.
  *
- * usage: mf-record.exe OUTPUT.mp4 [SECONDS [AAC_RATE]]
+ * usage: mf-record.exe OUTPUT.mp4|OUTPUT.m4a [SECONDS [AAC_RATE]]
  *        AAC_RATE 44100 resamples the 48 kHz microphone, as PowerPoint does.
  *
  * Prints PASS or FAIL lines. Uses Media Foundation only. */
@@ -91,6 +91,7 @@ int main(int argc, char **argv)
     WCHAR path[MAX_PATH];
     HRESULT hr;
     UINT64 packed, finalize_start;
+    HANDLE file;
     GUID major;
 
     if (argc < 2) return 2;
@@ -216,6 +217,10 @@ int main(int argc, char **argv)
     check("Finalize", SUCCEEDED(hr), hr);
     /* PowerPoint drops a recording it waits on too long for. */
     check("Finalize is quick", GetTickCount64() - finalize_start < 2000, S_OK);
+    /* PowerPoint's Record Audio opens the file while it still holds the writer. */
+    file = CreateFileW(path, GENERIC_READ, 0, NULL, OPEN_EXISTING, 0, NULL);
+    check("the file can be opened once finalized", file != INVALID_HANDLE_VALUE, GetLastError());
+    if (file != INVALID_HANDLE_VALUE) CloseHandle(file);
     IMFSinkWriter_Release(writer);
     IMFSourceReader_Release(reader);
     IMFMediaSource_Shutdown(aggregate);

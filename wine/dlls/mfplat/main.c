@@ -4178,9 +4178,22 @@ static HRESULT WINAPI bytestream_file_Flush(IMFByteStream *iface)
 
 static HRESULT WINAPI bytestream_file_Close(IMFByteStream *iface)
 {
-    FIXME("%p\n", iface);
+    struct bytestream *stream = impl_from_IMFByteStream(iface);
 
-    return E_NOTIMPL;
+    TRACE("%p.\n", iface);
+
+    /* Release the file now: a media sink closes its stream when it is
+     * finalized, and PowerPoint opens the file it recorded to while it still
+     * holds the sink writer. */
+    EnterCriticalSection(&stream->cs);
+    if (stream->hfile)
+    {
+        CloseHandle(stream->hfile);
+        stream->hfile = NULL;
+    }
+    LeaveCriticalSection(&stream->cs);
+
+    return S_OK;
 }
 
 static HRESULT WINAPI bytestream_SetCurrentPosition(IMFByteStream *iface, QWORD position)

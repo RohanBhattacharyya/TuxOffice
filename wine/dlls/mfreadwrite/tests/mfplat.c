@@ -1979,7 +1979,6 @@ static void test_sink_writer_sample_process(void)
 
     /* Check the output file. */
     file = CreateFileW(temp_file, GENERIC_READ, 0, NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
-    todo_wine
     ok(file != INVALID_HANDLE_VALUE, "CreateFileW failed.\n");
     if (file != INVALID_HANDLE_VALUE)
     {
