@@ -139,7 +139,8 @@ NTSTATUS wg_camera_list(void *args)
     return STATUS_SUCCESS;
 }
 
-/* The best rate a structure offers, up to 30 fps. */
+/* The best rate a structure offers, up to 30 fps. Rates are a fraction, a
+ * range, or a list of either (PipeWire 1.6.12 gives its default and a range). */
 static gboolean structure_rate(const GstStructure *structure, int *n, int *d)
 {
     const GValue *rates = gst_structure_get_value(structure, "framerate"), *v;
@@ -147,30 +148,69 @@ static gboolean structure_rate(const GstStructure *structure, int *n, int *d)
     unsigned int i, count;
 
     if (!rates) return FALSE;
-    if (GST_VALUE_HOLDS_FRACTION_RANGE(rates))
+    count = GST_VALUE_HOLDS_LIST(rates) ? gst_value_list_get_size(rates) : 1;
+    for (i = 0; i < count; i++)
     {
-        const GValue *max = gst_value_get_fraction_range_max(rates);
-        best_n = gst_value_get_fraction_numerator(max);
-        best_d = gst_value_get_fraction_denominator(max);
-        if ((gint64)best_n > (gint64)30 * best_d) best_n = 30, best_d = 1;
-    }
-    else
-    {
-        count = GST_VALUE_HOLDS_LIST(rates) ? gst_value_list_get_size(rates) : 1;
-        for (i = 0; i < count; i++)
+        v = GST_VALUE_HOLDS_LIST(rates) ? gst_value_list_get_value(rates, i) : rates;
+        if (GST_VALUE_HOLDS_FRACTION_RANGE(v))
         {
-            v = GST_VALUE_HOLDS_LIST(rates) ? gst_value_list_get_value(rates, i) : rates;
-            if (!GST_VALUE_HOLDS_FRACTION(v)) continue;
+            const GValue *max = gst_value_get_fraction_range_max(v);
+            rn = gst_value_get_fraction_numerator(max);
+            rd = gst_value_get_fraction_denominator(max);
+            if (rd && (gint64)rn > (gint64)30 * rd) rn = 30, rd = 1;
+        }
+        else if (GST_VALUE_HOLDS_FRACTION(v))
+        {
             rn = gst_value_get_fraction_numerator(v);
             rd = gst_value_get_fraction_denominator(v);
-            if (!rd || (gint64)rn > (gint64)30 * rd) continue;
-            if ((gint64)rn * best_d > (gint64)best_n * rd) best_n = rn, best_d = rd;
+            if (rd && (gint64)rn > (gint64)30 * rd) continue;
         }
+        else continue;
+        if (!rd || !rn) continue;
+        if ((gint64)rn * best_d > (gint64)best_n * rd) best_n = rn, best_d = rd;
     }
     if (!best_n) return FALSE;
     *n = best_n;
     *d = best_d;
     return TRUE;
+}
+
+/* Whether a width or height value (an int, a range, or a list of either) allows x. */
+static gboolean value_allows(const GValue *value, int x)
+{
+    unsigned int i;
+
+    if (GST_VALUE_HOLDS_LIST(value))
+    {
+        for (i = 0; i < gst_value_list_get_size(value); i++)
+            if (value_allows(gst_value_list_get_value(value, i), x)) return TRUE;
+        return FALSE;
+    }
+    if (G_VALUE_HOLDS_INT(value)) return g_value_get_int(value) == x;
+    if (GST_VALUE_HOLDS_INT_RANGE(value))
+        return x >= gst_value_get_int_range_min(value) && x <= gst_value_get_int_range_max(value)
+                && !((x - gst_value_get_int_range_min(value)) % max(gst_value_get_int_range_step(value), 1));
+    return FALSE;
+}
+
+/* The fixed values a width or height value names. */
+static unsigned int value_fixed(const GValue *value, int *out, unsigned int capacity)
+{
+    unsigned int i, count = 0;
+
+    if (G_VALUE_HOLDS_INT(value))
+    {
+        if (capacity) out[count++] = g_value_get_int(value);
+    }
+    else if (GST_VALUE_HOLDS_LIST(value))
+    {
+        for (i = 0; i < gst_value_list_get_size(value) && count < capacity; i++)
+        {
+            const GValue *v = gst_value_list_get_value(value, i);
+            if (G_VALUE_HOLDS_INT(v)) out[count++] = g_value_get_int(v);
+        }
+    }
+    return count;
 }
 
 NTSTATUS wg_camera_get_modes(void *args)
@@ -192,29 +232,28 @@ NTSTATUS wg_camera_get_modes(void *args)
         const GstStructure *structure = gst_caps_get_structure(caps, i);
         const GValue *width_value = gst_structure_get_value(structure, "width");
         const GValue *height_value = gst_structure_get_value(structure, "height");
-        int sizes[ARRAY_SIZE(standard)][2], size_count = 0, width, height, n, d, k;
+        int sizes[ARRAY_SIZE(standard) + 64][2], widths[8], heights[8], size_count = 0, width, height, n, d, k;
+        unsigned int width_count, height_count, w, h;
 
         if (!width_value || !height_value || !structure_rate(structure, &n, &d)) continue;
-        if (G_VALUE_HOLDS_INT(width_value) && G_VALUE_HOLDS_INT(height_value))
-        {
-            sizes[0][0] = g_value_get_int(width_value);
-            sizes[0][1] = g_value_get_int(height_value);
-            size_count = 1;
-        }
-        else if (GST_VALUE_HOLDS_INT_RANGE(width_value) && GST_VALUE_HOLDS_INT_RANGE(height_value))
-        {
-            /* Some PipeWire nodes give ranges: offer the usual camera sizes within them. */
-            for (k = 0; k < ARRAY_SIZE(standard); k++)
+        /* The sizes the structure names, then the usual camera sizes within
+         * its ranges (some PipeWire nodes give only ranges, or a default and a range). */
+        width_count = value_fixed(width_value, widths, ARRAY_SIZE(widths));
+        height_count = value_fixed(height_value, heights, ARRAY_SIZE(heights));
+        for (w = 0; w < width_count; w++)
+            for (h = 0; h < height_count; h++)
             {
-                if (standard[k][0] < gst_value_get_int_range_min(width_value) ||
-                        standard[k][0] > gst_value_get_int_range_max(width_value) ||
-                        standard[k][1] < gst_value_get_int_range_min(height_value) ||
-                        standard[k][1] > gst_value_get_int_range_max(height_value))
-                    continue;
-                sizes[size_count][0] = standard[k][0];
-                sizes[size_count][1] = standard[k][1];
+                sizes[size_count][0] = widths[w];
+                sizes[size_count][1] = heights[h];
                 size_count++;
             }
+        for (k = 0; k < ARRAY_SIZE(standard); k++)
+        {
+            if (!value_allows(width_value, standard[k][0]) || !value_allows(height_value, standard[k][1]))
+                continue;
+            sizes[size_count][0] = standard[k][0];
+            sizes[size_count][1] = standard[k][1];
+            size_count++;
         }
 
         for (k = 0; k < size_count; k++)
