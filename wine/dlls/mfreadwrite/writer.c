@@ -1667,6 +1667,9 @@ static HRESULT sink_writer_get_sink_factory_class(const WCHAR *url, IMFAttribute
     } ext_map[] =
     {
         { L".mp4", &MFTranscodeContainerType_MPEG4 },
+        /* PowerPoint's Record Audio writes .m4a. */
+        { L".m4a", &MFTranscodeContainerType_MPEG4 },
+        { L".m4v", &MFTranscodeContainerType_MPEG4 },
         { L".mp3", &MFTranscodeContainerType_MP3 },
         { L".wav", &MFTranscodeContainerType_WAVE },
         { L".avi", &MFTranscodeContainerType_AVI },
@@ -1695,12 +1698,10 @@ static HRESULT sink_writer_get_sink_factory_class(const WCHAR *url, IMFAttribute
             if (FAILED(PathCchFindExtension(url, PATHCCH_MAX_CCH, &extension))) return E_INVALIDARG;
             if (!extension || !*extension) return E_INVALIDARG;
 
-            for (i = 0; i < ARRAY_SIZE(ext_map); ++i)
+            for (i = 0; i < ARRAY_SIZE(ext_map) && !map; ++i)
             {
-                map = &ext_map[i];
-
-                if (!wcsicmp(map->ext, extension))
-                    break;
+                if (!wcsicmp(ext_map[i].ext, extension))
+                    map = &ext_map[i];
             }
 
             if (!map)
