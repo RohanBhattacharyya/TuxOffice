@@ -98,6 +98,9 @@ struct wg_transform
 
     bool draining;
     INT64 ts_offset;
+    /* What the last element sent: encoders such as x264enc start their output later
+     * than their input, by 1000 hours, and say so in the segment. */
+    GstSegment output_segment;
 };
 
 static struct wg_transform *get_transform(wg_transform_t trans)
@@ -284,6 +287,17 @@ static GstFlowReturn transform_sink_chain_cb(GstPad *pad, GstObject *parent, Gst
     GstSample *sample;
 
     GST_LOG("transform %p, %"GST_PTR_FORMAT, transform, buffer);
+
+    /* Samples have the times of the input. */
+    if (transform->output_segment.format == GST_FORMAT_TIME && GST_BUFFER_PTS_IS_VALID(buffer))
+    {
+        GstClockTime time = gst_segment_to_running_time(&transform->output_segment, GST_FORMAT_TIME,
+                GST_BUFFER_PTS(buffer));
+
+        if (GST_CLOCK_TIME_IS_VALID(time) && time != GST_BUFFER_PTS(buffer)
+                && (buffer = gst_buffer_make_writable(buffer)))
+            GST_BUFFER_PTS(buffer) = time;
+    }
 
     if (!(sample = gst_sample_new(buffer, transform->output_caps, NULL, NULL)))
     {
@@ -476,6 +490,9 @@ static gboolean transform_sink_event_cb(GstPad *pad, GstObject *parent, GstEvent
     {
     case GST_EVENT_CAPS:
         transform_sink_event_caps(transform, event);
+        break;
+    case GST_EVENT_SEGMENT:
+        gst_event_copy_segment(event, &transform->output_segment);
         break;
     default:
         GST_TRACE("transform %p, ignoring %"GST_PTR_FORMAT, transform, event);
@@ -797,6 +814,7 @@ NTSTATUS wg_transform_create(void *args)
     if (!(transform->allocator = wg_allocator_create()))
         goto out;
     transform->attrs = params->attrs;
+    gst_segment_init(&transform->output_segment, GST_FORMAT_TIME);
 
     memcpy(&input_type, &params->input_type, sizeof(input_type));
 

@@ -128,6 +128,7 @@ static const GUID CLSID_wg_video_processor = {0xd527607f,0x89cb,0x4e94,{0x95,0x7
 static const GUID CLSID_wg_aac_decoder = {0xe7889a8a,0x2083,0x4844,{0x83,0x70,0x5e,0xe3,0x49,0xb1,0x45,0x03}};
 static const GUID CLSID_wg_h264_decoder = {0x1f1e273d,0x12c0,0x4b3a,{0x8e,0x9b,0x19,0x33,0xc2,0x49,0x8a,0xea}};
 static const GUID CLSID_wg_h264_encoder = {0x6c34de69,0x4670,0x46cd,{0x8c,0xb4,0x1f,0x2f,0xa1,0xdf,0xfb,0x65}};
+static const GUID CLSID_wg_aac_encoder = {0xa99170aa,0x5b36,0x47e7,{0xa5,0x27,0x01,0xda,0x39,0x1f,0x60,0x83}};
 
 static const GUID CLSID_GStreamerSchemePlugin = {0x587eeb6a,0x7336,0x4ebd,{0xa4,0xf2,0x91,0xc9,0x48,0xde,0x62,0x2c}};
 
@@ -145,6 +146,7 @@ class_objects[] =
     { &CLSID_wg_aac_decoder, &aac_decoder_create },
     { &CLSID_wg_h264_decoder, &h264_decoder_create },
     { &CLSID_wg_h264_encoder, &h264_encoder_create },
+    { &CLSID_wg_aac_encoder, &aac_encoder_create },
 };
 
 HRESULT mfplat_get_class_object(REFCLSID rclsid, REFIID riid, void **obj)
@@ -584,6 +586,7 @@ static void mf_media_type_to_wg_format_audio_mpeg_layer3(IMFMediaType *type, con
 static void mf_media_type_to_wg_format_audio_mpeg4(IMFMediaType *type, const GUID *subtype, struct wg_format *format)
 {
     BYTE buffer[sizeof(HEAACWAVEFORMAT) + 64];
+    static const size_t waveinfo_size = sizeof(HEAACWAVEINFO) - sizeof(WAVEFORMATEX);
     HEAACWAVEFORMAT *wfx = (HEAACWAVEFORMAT *)buffer;
     UINT32 codec_data_size;
     BOOL raw_aac;
@@ -596,24 +599,29 @@ static void mf_media_type_to_wg_format_audio_mpeg4(IMFMediaType *type, const GUI
         return;
     }
 
+    /* The codec data of a wg_format starts with the HEAACWAVEINFO fields after
+     * the WAVEFORMATEX, as it does from caps; raw AAC has the bare
+     * AudioSpecificConfig, so give it the fields. */
     raw_aac = IsEqualGUID(subtype, &MFAudioFormat_RAW_AAC);
-    if (!raw_aac)
-        codec_data_size -= min(codec_data_size, sizeof(HEAACWAVEINFO) - sizeof(WAVEFORMATEX));
-    if (codec_data_size > sizeof(format->u.audio.codec_data))
+    if (FAILED(IMFMediaType_GetUINT32(type, &MF_MT_AAC_PAYLOAD_TYPE, &format->u.audio.payload_type)))
+        format->u.audio.payload_type = 0;
+    if (codec_data_size + (raw_aac ? waveinfo_size : 0) > sizeof(format->u.audio.codec_data))
     {
         FIXME("Codec data needs %u bytes.\n", codec_data_size);
         return;
     }
     if (raw_aac)
-        memcpy(format->u.audio.codec_data, (BYTE *)(&wfx->wfInfo.wfx + 1), codec_data_size);
+    {
+        HEAACWAVEINFO wave_info = {.wPayloadType = format->u.audio.payload_type};
+
+        memcpy(format->u.audio.codec_data, &wave_info.wfx + 1, waveinfo_size);
+        memcpy(format->u.audio.codec_data + waveinfo_size, (BYTE *)(&wfx->wfInfo.wfx + 1), codec_data_size);
+        codec_data_size += waveinfo_size;
+    }
     else
-        memcpy(format->u.audio.codec_data, wfx->pbAudioSpecificConfig, codec_data_size);
+        memcpy(format->u.audio.codec_data, (BYTE *)(&wfx->wfInfo.wfx + 1), codec_data_size);
 
     format->major_type = WG_MAJOR_TYPE_AUDIO_MPEG4;
-
-    if (FAILED(IMFMediaType_GetUINT32(type, &MF_MT_AAC_PAYLOAD_TYPE, &format->u.audio.payload_type)))
-        format->u.audio.payload_type = 0;
-
     format->u.audio.codec_data_len = codec_data_size;
 }
 

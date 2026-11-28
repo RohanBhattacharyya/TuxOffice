@@ -423,15 +423,39 @@ NTSTATUS wg_muxer_start(void *args)
             || !gst_pad_set_active(muxer->my_sink, 1))
         return status;
 
-    /* Link each stream to muxer element. */
+    /* Link each stream to muxer element, through a queue: muxers hold a stream's buffer until
+     * every stream has one, and samples come from a single work queue thread, which must not
+     * block on a stream whose encoder has yet to output anything. */
     LIST_FOR_EACH_ENTRY(stream, &muxer->streams, struct wg_muxer_stream, entry)
     {
-        bool link_ok = stream->parser ?
-                gst_element_link(stream->parser, muxer->muxer) :
-                link_src_to_element(stream->my_src, muxer->muxer);
+        GstPad *upstream, *muxer_pad = NULL, *queue_sink = NULL, *queue_src = NULL;
+        GstElement *queue;
+        bool link_ok = false;
+
+        upstream = stream->parser ? gst_element_get_static_pad(stream->parser, "src")
+                : gst_object_ref(stream->my_src);
+        if ((queue = create_element("queue", "core")))
+        {
+            g_object_set(queue, "max-size-buffers", 0, "max-size-bytes", 0, "max-size-time", (guint64)0, NULL);
+            if (gst_bin_add(GST_BIN(muxer->container), queue)
+                    && (muxer_pad = gst_element_get_compatible_pad(muxer->muxer, upstream, NULL)))
+            {
+                queue_sink = gst_element_get_static_pad(queue, "sink");
+                queue_src = gst_element_get_static_pad(queue, "src");
+                link_ok = gst_pad_link(upstream, queue_sink) == GST_PAD_LINK_OK
+                        && gst_pad_link(queue_src, muxer_pad) == GST_PAD_LINK_OK;
+            }
+        }
+        if (queue_sink) gst_object_unref(queue_sink);
+        if (queue_src) gst_object_unref(queue_src);
+        if (muxer_pad) gst_object_unref(muxer_pad);
+        gst_object_unref(upstream);
 
         if (!link_ok)
+        {
+            GST_ERROR("Failed to link stream %u to %"GST_PTR_FORMAT".", stream->id, muxer->muxer);
             return status;
+        }
     }
 
     /* Set to pause state. */
@@ -480,7 +504,8 @@ NTSTATUS wg_muxer_push_sample(void *args)
         return STATUS_NO_MEMORY;
     }
 
-    GST_INFO("Copied %u bytes from sample %p to buffer %p.", sample->size, sample, buffer);
+    GST_INFO("Copied %u bytes from sample %p to buffer %p, stream %u, flags %#x, pts %"G_GINT64_FORMAT".",
+            sample->size, sample, buffer, stream->id, sample->flags, (gint64)sample->pts);
 
     /* Set sample properties. */
     /* Samples carry no decode time, and muxers order by it. The streams written here do not
