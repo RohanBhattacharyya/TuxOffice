@@ -20,10 +20,76 @@
 #pragma winrt ns_prefix
 #endif
 
+import "inspectable.idl";
+import "eventtoken.idl";
 import "windowscontracts.idl";
+import "windows.foundation.idl";
+import "windows.storage.streams.idl";
 
 namespace Windows.Networking.Sockets {
     typedef enum SocketProtectionLevel SocketProtectionLevel;
+    typedef enum SocketMessageType SocketMessageType;
+    typedef enum MessageWebSocketReceiveMode MessageWebSocketReceiveMode;
+    typedef enum SocketSslErrorSeverity SocketSslErrorSeverity;
+    typedef struct BandwidthStatistics BandwidthStatistics;
+
+    interface IMessageWebSocket;
+    interface IMessageWebSocket2;
+    interface IMessageWebSocket3;
+    interface IMessageWebSocketControl;
+    interface IMessageWebSocketControl2;
+    interface IMessageWebSocketMessageReceivedEventArgs;
+    interface IMessageWebSocketMessageReceivedEventArgs2;
+    interface IWebSocket;
+    interface IWebSocketClosedEventArgs;
+    interface IWebSocketControl;
+    interface IWebSocketControl2;
+    interface IWebSocketInformation;
+    interface IWebSocketInformation2;
+    runtimeclass MessageWebSocket;
+    runtimeclass MessageWebSocketControl;
+    runtimeclass MessageWebSocketInformation;
+    runtimeclass MessageWebSocketMessageReceivedEventArgs;
+    runtimeclass WebSocketClosedEventArgs;
+
+    declare {
+        interface Windows.Foundation.TypedEventHandler<Windows.Networking.Sockets.MessageWebSocket *, Windows.Networking.Sockets.MessageWebSocketMessageReceivedEventArgs *>;
+        interface Windows.Foundation.TypedEventHandler<Windows.Networking.Sockets.IWebSocket *, Windows.Networking.Sockets.WebSocketClosedEventArgs *>;
+        interface Windows.Foundation.TypedEventHandler<Windows.Networking.Sockets.MessageWebSocket *, IInspectable *>;
+    }
+
+    [contract(Windows.Foundation.UniversalApiContract, 1.0)]
+    enum SocketMessageType
+    {
+        Binary = 0,
+        Utf8 = 1,
+    };
+
+    [contract(Windows.Foundation.UniversalApiContract, 5.0)]
+    enum MessageWebSocketReceiveMode
+    {
+        FullMessage = 0,
+        PartialMessage = 1,
+    };
+
+    [contract(Windows.Foundation.UniversalApiContract, 1.0)]
+    enum SocketSslErrorSeverity
+    {
+        None = 0,
+        Ignorable = 1,
+        Fatal = 2,
+    };
+
+    [contract(Windows.Foundation.UniversalApiContract, 1.0)]
+    struct BandwidthStatistics
+    {
+        UINT64 OutboundBitsPerSecond;
+        UINT64 InboundBitsPerSecond;
+        UINT64 OutboundBitsPerSecondInstability;
+        UINT64 InboundBitsPerSecondInstability;
+        boolean OutboundBandwidthPeaked;
+        boolean InboundBandwidthPeaked;
+    };
 
     [contract(Windows.Foundation.UniversalApiContract, 1.0)]
     enum SocketProtectionLevel
@@ -48,4 +114,229 @@ namespace Windows.Networking.Sockets {
         [contract(Windows.Foundation.UniversalApiContract, 16.0)]
         Tls13 = 10,
     };
+    [
+        contract(Windows.Foundation.UniversalApiContract, 1.0),
+        uuid(f877396f-99b1-4e18-bc08-850c9adf156e)
+    ]
+    interface IWebSocket : IInspectable
+        requires Windows.Foundation.IClosable
+    {
+        [propget] HRESULT OutputStream([out, retval] Windows.Storage.Streams.IOutputStream **value);
+        HRESULT ConnectAsync([in] Windows.Foundation.Uri *uri, [out, retval] Windows.Foundation.IAsyncAction **operation);
+        HRESULT SetRequestHeader([in] HSTRING name, [in] HSTRING value);
+        [eventadd] HRESULT Closed(
+            [in] Windows.Foundation.TypedEventHandler<Windows.Networking.Sockets.IWebSocket *, Windows.Networking.Sockets.WebSocketClosedEventArgs *> *handler,
+            [out, retval] EventRegistrationToken *token);
+        [eventremove] HRESULT Closed([in] EventRegistrationToken token);
+        [overload("Close")] HRESULT CloseWithStatus([in] UINT16 code, [in] HSTRING reason);
+    }
+
+    [
+        contract(Windows.Foundation.UniversalApiContract, 1.0),
+        exclusiveto(Windows.Networking.Sockets.MessageWebSocket),
+        uuid(33727d08-34d5-4746-ad7b-8dde5bc2ef88)
+    ]
+    interface IMessageWebSocket : IInspectable
+        requires Windows.Networking.Sockets.IWebSocket
+    {
+        [propget] HRESULT Control([out, retval] Windows.Networking.Sockets.MessageWebSocketControl **value);
+        [propget] HRESULT Information([out, retval] Windows.Networking.Sockets.MessageWebSocketInformation **value);
+        [eventadd] HRESULT MessageReceived(
+            [in] Windows.Foundation.TypedEventHandler<Windows.Networking.Sockets.MessageWebSocket *, Windows.Networking.Sockets.MessageWebSocketMessageReceivedEventArgs *> *handler,
+            [out, retval] EventRegistrationToken *token);
+        [eventremove] HRESULT MessageReceived([in] EventRegistrationToken token);
+    }
+
+    [
+        contract(Windows.Foundation.UniversalApiContract, 3.0),
+        exclusiveto(Windows.Networking.Sockets.MessageWebSocket),
+        uuid(bed0cee7-f9c8-440a-9ad5-737281d9742e)
+    ]
+    interface IMessageWebSocket2 : IInspectable
+    {
+        [eventadd] HRESULT ServerCustomValidationRequested(
+            [in] Windows.Foundation.TypedEventHandler<Windows.Networking.Sockets.MessageWebSocket *, IInspectable *> *handler,
+            [out, retval] EventRegistrationToken *token);
+        [eventremove] HRESULT ServerCustomValidationRequested([in] EventRegistrationToken token);
+    }
+
+    [
+        contract(Windows.Foundation.UniversalApiContract, 6.0),
+        exclusiveto(Windows.Networking.Sockets.MessageWebSocket),
+        uuid(59d9defb-71af-4349-8487-911fcf681597)
+    ]
+    interface IMessageWebSocket3 : IInspectable
+    {
+        HRESULT SendNonfinalFrameAsync([in] Windows.Storage.Streams.IBuffer *data,
+            [out, retval] Windows.Foundation.IAsyncOperationWithProgress<UINT32, UINT32> **operation);
+        HRESULT SendFinalFrameAsync([in] Windows.Storage.Streams.IBuffer *data,
+            [out, retval] Windows.Foundation.IAsyncOperationWithProgress<UINT32, UINT32> **operation);
+    }
+
+    [
+        contract(Windows.Foundation.UniversalApiContract, 1.0),
+        uuid(2ec4bdc3-d9a5-455a-9811-de24d45337e9)
+    ]
+    interface IWebSocketControl : IInspectable
+    {
+        [propget] HRESULT OutboundBufferSizeInBytes([out, retval] UINT32 *value);
+        [propput] HRESULT OutboundBufferSizeInBytes([in] UINT32 value);
+        [propget] HRESULT ServerCredential([out, retval] IInspectable **value);
+        [propput] HRESULT ServerCredential([in] IInspectable *value);
+        [propget] HRESULT ProxyCredential([out, retval] IInspectable **value);
+        [propput] HRESULT ProxyCredential([in] IInspectable *value);
+        [propget] HRESULT SupportedProtocols([out, retval] Windows.Foundation.Collections.IVector<HSTRING> **value);
+    }
+
+    [
+        contract(Windows.Foundation.UniversalApiContract, 1.0),
+        uuid(79c3be03-f2ca-461e-af4e-9665bc2d0620)
+    ]
+    interface IWebSocketControl2 : IInspectable
+    {
+        [propget] HRESULT IgnorableServerCertificateErrors([out, retval] IInspectable **value);
+    }
+
+    [
+        contract(Windows.Foundation.UniversalApiContract, 1.0),
+        exclusiveto(Windows.Networking.Sockets.MessageWebSocketControl),
+        uuid(8118388a-c629-4f0a-80fb-81fc05538862)
+    ]
+    interface IMessageWebSocketControl : IInspectable
+        requires Windows.Networking.Sockets.IWebSocketControl
+    {
+        [propget] HRESULT MaxMessageSize([out, retval] UINT32 *value);
+        [propput] HRESULT MaxMessageSize([in] UINT32 value);
+        [propget] HRESULT MessageType([out, retval] Windows.Networking.Sockets.SocketMessageType *value);
+        [propput] HRESULT MessageType([in] Windows.Networking.Sockets.SocketMessageType value);
+    }
+
+    [
+        contract(Windows.Foundation.UniversalApiContract, 5.0),
+        exclusiveto(Windows.Networking.Sockets.MessageWebSocketControl),
+        uuid(e30fd791-080c-400a-a712-27dfa9e744d8)
+    ]
+    interface IMessageWebSocketControl2 : IInspectable
+    {
+        [propget] HRESULT DesiredUnsolicitedPongInterval([out, retval] Windows.Foundation.TimeSpan *value);
+        [propput] HRESULT DesiredUnsolicitedPongInterval([in] Windows.Foundation.TimeSpan value);
+        [propget] HRESULT ActualUnsolicitedPongInterval([out, retval] Windows.Foundation.TimeSpan *value);
+        [propget] HRESULT ReceiveMode([out, retval] Windows.Networking.Sockets.MessageWebSocketReceiveMode *value);
+        [propput] HRESULT ReceiveMode([in] Windows.Networking.Sockets.MessageWebSocketReceiveMode value);
+        [propget] HRESULT ClientCertificate([out, retval] IInspectable **value);
+        [propput] HRESULT ClientCertificate([in] IInspectable *value);
+    }
+
+    [
+        contract(Windows.Foundation.UniversalApiContract, 1.0),
+        uuid(5e01e316-c92a-47a5-b25f-07847639d181)
+    ]
+    interface IWebSocketInformation : IInspectable
+    {
+        [propget] HRESULT LocalAddress([out, retval] IInspectable **value);
+        [propget] HRESULT BandwidthStatistics([out, retval] Windows.Networking.Sockets.BandwidthStatistics *value);
+        [propget] HRESULT Protocol([out, retval] HSTRING *value);
+    }
+
+    [
+        contract(Windows.Foundation.UniversalApiContract, 1.0),
+        uuid(ce1d39ce-a1b7-4d43-8269-8d5b981bd47a)
+    ]
+    interface IWebSocketInformation2 : IInspectable
+        requires Windows.Networking.Sockets.IWebSocketInformation
+    {
+        [propget] HRESULT ServerCertificate([out, retval] IInspectable **value);
+        [propget] HRESULT ServerCertificateErrorSeverity([out, retval] Windows.Networking.Sockets.SocketSslErrorSeverity *value);
+        [propget] HRESULT ServerCertificateErrors([out, retval] IInspectable **value);
+        [propget] HRESULT ServerIntermediateCertificates([out, retval] IInspectable **value);
+    }
+
+    [
+        contract(Windows.Foundation.UniversalApiContract, 1.0),
+        exclusiveto(Windows.Networking.Sockets.MessageWebSocketMessageReceivedEventArgs),
+        uuid(478c22ac-4c4b-42ed-9ed7-1ef9f94fa3d5)
+    ]
+    interface IMessageWebSocketMessageReceivedEventArgs : IInspectable
+    {
+        [propget] HRESULT MessageType([out, retval] Windows.Networking.Sockets.SocketMessageType *value);
+        HRESULT GetDataReader([out, retval] Windows.Storage.Streams.DataReader **data_reader);
+        HRESULT GetDataStream([out, retval] Windows.Storage.Streams.IInputStream **input_stream);
+    }
+
+    [
+        contract(Windows.Foundation.UniversalApiContract, 5.0),
+        exclusiveto(Windows.Networking.Sockets.MessageWebSocketMessageReceivedEventArgs),
+        uuid(89ce06fd-dd6f-4a07-87f9-f9eb4d89d83d)
+    ]
+    interface IMessageWebSocketMessageReceivedEventArgs2 : IInspectable
+    {
+        [propget] HRESULT IsMessageComplete([out, retval] boolean *value);
+    }
+
+    [
+        contract(Windows.Foundation.UniversalApiContract, 1.0),
+        exclusiveto(Windows.Networking.Sockets.WebSocketClosedEventArgs),
+        uuid(ceb78d07-d0a8-4703-a091-c8c2c0915bc3)
+    ]
+    interface IWebSocketClosedEventArgs : IInspectable
+    {
+        [propget] HRESULT Code([out, retval] UINT16 *value);
+        [propget] HRESULT Reason([out, retval] HSTRING *value);
+    }
+
+    [
+        activatable(Windows.Foundation.UniversalApiContract, 1.0),
+        contract(Windows.Foundation.UniversalApiContract, 1.0),
+        marshaling_behavior(agile),
+        threading(both)
+    ]
+    runtimeclass MessageWebSocket
+    {
+        [default] interface Windows.Networking.Sockets.IMessageWebSocket;
+        interface Windows.Networking.Sockets.IWebSocket;
+        interface Windows.Foundation.IClosable;
+        [contract(Windows.Foundation.UniversalApiContract, 3.0)] interface Windows.Networking.Sockets.IMessageWebSocket2;
+        [contract(Windows.Foundation.UniversalApiContract, 6.0)] interface Windows.Networking.Sockets.IMessageWebSocket3;
+    }
+
+    [
+        contract(Windows.Foundation.UniversalApiContract, 1.0),
+        marshaling_behavior(agile)
+    ]
+    runtimeclass MessageWebSocketControl
+    {
+        [default] interface Windows.Networking.Sockets.IMessageWebSocketControl;
+        interface Windows.Networking.Sockets.IWebSocketControl;
+        [contract(Windows.Foundation.UniversalApiContract, 1.0)] interface Windows.Networking.Sockets.IWebSocketControl2;
+        [contract(Windows.Foundation.UniversalApiContract, 5.0)] interface Windows.Networking.Sockets.IMessageWebSocketControl2;
+    }
+
+    [
+        contract(Windows.Foundation.UniversalApiContract, 1.0),
+        marshaling_behavior(agile)
+    ]
+    runtimeclass MessageWebSocketInformation
+    {
+        [default] interface Windows.Networking.Sockets.IWebSocketInformation;
+        [contract(Windows.Foundation.UniversalApiContract, 1.0)] interface Windows.Networking.Sockets.IWebSocketInformation2;
+    }
+
+    [
+        contract(Windows.Foundation.UniversalApiContract, 1.0),
+        marshaling_behavior(agile)
+    ]
+    runtimeclass MessageWebSocketMessageReceivedEventArgs
+    {
+        [default] interface Windows.Networking.Sockets.IMessageWebSocketMessageReceivedEventArgs;
+        [contract(Windows.Foundation.UniversalApiContract, 5.0)] interface Windows.Networking.Sockets.IMessageWebSocketMessageReceivedEventArgs2;
+    }
+
+    [
+        contract(Windows.Foundation.UniversalApiContract, 1.0),
+        marshaling_behavior(agile)
+    ]
+    runtimeclass WebSocketClosedEventArgs
+    {
+        [default] interface Windows.Networking.Sockets.IWebSocketClosedEventArgs;
+    }
 }

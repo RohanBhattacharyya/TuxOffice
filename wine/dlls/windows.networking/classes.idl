@@ -3,26 +3,14 @@
 #pragma makedep register
 #pragma winrt ns_prefix
 
-import "windows.networking.sockets.idl";
+import "inspectable.idl";
+import "asyncinfo.idl";
+import "eventtoken.idl";
+import "windowscontracts.idl";
 import "windows.foundation.idl";
+import "windows.storage.streams.idl";
+import "windows.networking.sockets.idl";
 
 namespace Windows.Networking.Sockets {
-    [
-        contract(Windows.Foundation.UniversalApiContract, 1.0),
-        uuid(33727d08-34d5-4746-ad7b-8dde5bc2ef88)
-    ]
-    interface IMessageWebSocket : IInspectable
-    {
-    }
-
-    [
-        activatable(Windows.Foundation.UniversalApiContract, 1.0),
-        contract(Windows.Foundation.UniversalApiContract, 1.0),
-        marshaling_behavior(agile),
-        threading(both)
-    ]
-    runtimeclass MessageWebSocket
-    {
-        [default] interface Windows.Networking.Sockets.IMessageWebSocket;
-    }
+    runtimeclass MessageWebSocket;
 }

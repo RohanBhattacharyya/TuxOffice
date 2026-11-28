@@ -1,6 +1,11 @@
 MODULE = windows.networking.dll
-IMPORTS = combase
+IMPORTS = combase winhttp uuid
 
 SOURCES = \
+	async.c \
+	async_private.idl \
 	classes.idl \
-	main.c
+	datareader.c \
+	main.c \
+	vector.c \
+	websocket.c

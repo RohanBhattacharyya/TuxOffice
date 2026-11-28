@@ -16,14 +16,8 @@
  * Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA 02110-1301, USA
  */
 
-#define COBJMACROS
 #include "initguid.h"
-
-#include <windef.h>
-#include <winnt.h>
-#include <winstring.h>
-#include "activation.h"
-#include "wine/debug.h"
+#include "private.h"
 
 WINE_DEFAULT_DEBUG_CHANNEL(winsock);
 
@@ -68,9 +62,8 @@ static HRESULT WINAPI factory_GetTrustLevel(IActivationFactory *iface, TrustLeve
 
 static HRESULT WINAPI factory_ActivateInstance(IActivationFactory *iface, IInspectable **instance)
 {
-    FIXME("iface %p, instance %p stub!\n", iface, instance);
-    *instance = NULL;
-    return E_NOTIMPL;
+    TRACE("iface %p, instance %p.\n", iface, instance);
+    return message_websocket_create(instance);
 }
 
 static const IActivationFactoryVtbl factory_vtbl =
@@ -94,7 +87,7 @@ HRESULT WINAPI SetSocketMediaStreamingMode(BOOL value)
 
 HRESULT WINAPI DllGetActivationFactory(HSTRING classid, IActivationFactory **factory)
 {
-    FIXME("class %s, factory %p.\n", debugstr_hstring(classid), factory);
+    TRACE("class %s, factory %p.\n", debugstr_hstring(classid), factory);
 
     *factory = NULL;
 
