@@ -980,7 +980,9 @@ MFTIME WINAPI MFGetSystemTime(void)
         QueryPerformanceFrequency(&frequency);
     QueryPerformanceCounter(&counter);
 
-    return counter.QuadPart * 10000000 / frequency.QuadPart;
+    /* counter * 10000000 overflows once the system has been up for a day. */
+    return counter.QuadPart / frequency.QuadPart * 10000000
+            + counter.QuadPart % frequency.QuadPart * 10000000 / frequency.QuadPart;
 }
 
 static BOOL mft_is_type_info_match(struct mft_registration *mft, const GUID *category, UINT32 flags,
