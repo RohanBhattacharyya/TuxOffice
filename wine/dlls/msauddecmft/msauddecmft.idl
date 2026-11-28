@@ -26,6 +26,12 @@ coclass CMSAACDecMFT {}
 
 [
     threading(both),
+    uuid(93af0c51-2275-45d2-a35b-f2ba21caed00)
+]
+coclass AACMFTEncoder {}
+
+[
+    threading(both),
     uuid(480b1517-c8e9-4eaf-b006-e6300718d85d)
 ]
 coclass WineAudioDecoder {}

@@ -122,6 +122,12 @@ coclass wg_h264_encoder {}
 
 [
     threading(both),
+    uuid(a99170aa-5b36-47e7-a527-01da391f6083)
+]
+coclass wg_aac_encoder {}
+
+[
+    threading(both),
     uuid(92f35e78-15a5-486b-888e-575f99651ce2)
 ]
 coclass wg_resampler {}

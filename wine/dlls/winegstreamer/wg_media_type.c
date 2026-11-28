@@ -108,7 +108,8 @@ static void init_caps_from_wave_format_aac(GstCaps *caps, const HEAACWAVEFORMAT 
 {
     init_caps_codec_data(caps, format->pbAudioSpecificConfig, format_size - sizeof(format->wfInfo));
 
-    gst_structure_remove_field(gst_caps_get_structure(caps, 0), "format");
+    /* Compressed audio has no sample layout; an encoder's caps lack these. */
+    gst_structure_remove_fields(gst_caps_get_structure(caps, 0), "format", "layout", "channel-mask", NULL);
     gst_structure_set_name(gst_caps_get_structure(caps, 0), "audio/mpeg");
     gst_caps_set_simple(caps, "mpegversion", G_TYPE_INT, 4, NULL);
 

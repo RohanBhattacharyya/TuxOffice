@@ -189,6 +189,7 @@ HRESULT video_processor_create(REFIID riid, void **ret);
 HRESULT gstreamer_scheme_handler_create(REFIID riid, void **ret);
 
 HRESULT h264_encoder_create(REFIID riid, void **ret);
+HRESULT aac_encoder_create(REFIID riid, void **ret);
 
 extern const GUID MFAudioFormat_RAW_AAC;
 

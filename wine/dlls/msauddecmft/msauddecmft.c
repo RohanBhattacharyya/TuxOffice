@@ -26,6 +26,7 @@
 #include "mfapi.h"
 #include "mfidl.h"
 #include "rpcproxy.h"
+#include "wmcodecdsp.h"
 
 #include "wine/debug.h"
 
@@ -48,6 +49,13 @@ static HRESULT WINAPI aac_decoder_factory_CreateInstance(IClassFactory *iface, I
 {
     static const GUID CLSID_wg_aac_decoder = {0xe7889a8a,0x2083,0x4844,{0x83,0x70,0x5e,0xe3,0x49,0xb1,0x45,0x03}};
     return CoCreateInstance(&CLSID_wg_aac_decoder, outer, CLSCTX_INPROC_SERVER, riid, out);
+}
+
+static HRESULT WINAPI aac_encoder_factory_CreateInstance(IClassFactory *iface, IUnknown *outer,
+        REFIID riid, void **out)
+{
+    static const GUID CLSID_wg_aac_encoder = {0xa99170aa,0x5b36,0x47e7,{0xa5,0x27,0x01,0xda,0x39,0x1f,0x60,0x83}};
+    return CoCreateInstance(&CLSID_wg_aac_encoder, outer, CLSCTX_INPROC_SERVER, riid, out);
 }
 
 static HRESULT WINAPI class_factory_QueryInterface(IClassFactory *iface, REFIID riid, void **out)
@@ -79,6 +87,17 @@ static const IClassFactoryVtbl aac_decoder_factory_vtbl =
 
 static IClassFactory aac_decoder_factory = {&aac_decoder_factory_vtbl};
 
+static const IClassFactoryVtbl aac_encoder_factory_vtbl =
+{
+    class_factory_QueryInterface,
+    class_factory_AddRef,
+    class_factory_Release,
+    aac_encoder_factory_CreateInstance,
+    class_factory_LockServer,
+};
+
+static IClassFactory aac_encoder_factory = {&aac_encoder_factory_vtbl};
+
 static const IClassFactoryVtbl audio_decoder_factory_vtbl =
 {
     class_factory_QueryInterface,
@@ -99,6 +118,8 @@ HRESULT WINAPI DllGetClassObject(REFCLSID clsid, REFIID riid, void **out)
         return IClassFactory_QueryInterface(&aac_decoder_factory, riid, out);
     if (IsEqualGUID(clsid, &CLSID_WineAudioDecoder))
         return IClassFactory_QueryInterface(&audio_decoder_factory, riid, out);
+    if (IsEqualGUID(clsid, &CLSID_AACMFTEncoder))
+        return IClassFactory_QueryInterface(&aac_encoder_factory, riid, out);
 
     *out = NULL;
     FIXME("Unknown clsid %s.\n", debugstr_guid(clsid));
@@ -131,11 +152,24 @@ HRESULT WINAPI DllRegisterServer(void)
         {MFMediaType_Audio, MFAudioFormat_Float},
         {MFMediaType_Audio, MFAudioFormat_PCM},
     };
+    MFT_REGISTER_TYPE_INFO aac_encoder_mft_inputs[] =
+    {
+        {MFMediaType_Audio, MFAudioFormat_PCM},
+    };
+    MFT_REGISTER_TYPE_INFO aac_encoder_mft_outputs[] =
+    {
+        {MFMediaType_Audio, MFAudioFormat_AAC},
+    };
     HRESULT hr;
 
     TRACE("\n");
 
     if (FAILED(hr = __wine_register_resources()))
+        return hr;
+    if (FAILED(hr = MFTRegister(CLSID_AACMFTEncoder, MFT_CATEGORY_AUDIO_ENCODER,
+            (WCHAR *)L"Microsoft AAC Audio Encoder MFT", MFT_ENUM_FLAG_SYNCMFT,
+            ARRAY_SIZE(aac_encoder_mft_inputs), aac_encoder_mft_inputs,
+            ARRAY_SIZE(aac_encoder_mft_outputs), aac_encoder_mft_outputs, NULL)))
         return hr;
     if (FAILED(hr = MFTRegister(CLSID_MSAACDecMFT, MFT_CATEGORY_AUDIO_DECODER,
             (WCHAR *)L"Microsoft AAC Audio Decoder MFT", MFT_ENUM_FLAG_SYNCMFT,
@@ -165,6 +199,8 @@ HRESULT WINAPI DllUnregisterServer(void)
     if (FAILED(hr = MFTUnregister(CLSID_MSAACDecMFT)))
         return hr;
     if (FAILED(hr = MFTUnregister(CLSID_WineAudioDecoder)))
+        return hr;
+    if (FAILED(hr = MFTUnregister(CLSID_AACMFTEncoder)))
         return hr;
 
     return S_OK;
