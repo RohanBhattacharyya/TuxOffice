@@ -952,7 +952,13 @@ static	void	CALLBACK WAVE_mciRecordCallback(HWAVEOUT hwo, UINT uMsg,
 
 	lpWaveHdr->dwFlags &= ~WHDR_DONE;
         if (count > 0)
+        {
             wmw->dwPosition  += count;
+            /* What was recorded is the length, while recording and after:
+             * PowerPoint's Record Sound dialog shows it and plays it. */
+            if (wmw->dwPosition > wmw->ckWaveData.cksize)
+                wmw->ckWaveData.cksize = wmw->dwPosition;
+        }
         /* else error reporting ?? */
         if (wmw->dwStatus == MCI_MODE_RECORD)
         {
@@ -1424,6 +1430,14 @@ static DWORD WAVE_mciSave(MCIDEVICEID wDevID, DWORD dwFlags, LPMCI_SAVE_PARMSW l
     }
     WAVE_mciStop(wDevID, 0, NULL);
 
+    /* End the data chunk at the end of its data, whatever playing or seeking
+     * did to the file position; mmioAscend writes the size only when it
+     * differs from the one it has, which recording keeps current. */
+    if (wmw->ckWaveData.dwFlags & MMIO_DIRTY)
+    {
+        mmioSeek(wmw->hFile, wmw->ckWaveData.dwDataOffset + wmw->ckWaveData.cksize, SEEK_SET);
+        wmw->ckWaveData.cksize = ~0u;
+    }
     ret = mmioAscend(wmw->hFile, &wmw->ckWaveData, 0);
     ret = mmioAscend(wmw->hFile, &wmw->ckMainRIFF, 0);
 
