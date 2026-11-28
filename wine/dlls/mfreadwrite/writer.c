@@ -383,8 +383,12 @@ static HRESULT transform_get_sample(IMFTransform *transform, IMFSample **ret)
     if (FAILED(hr = IMFTransform_GetOutputStreamInfo(transform, 0, &info))) return hr;
     if (!(info.dwFlags & (MFT_OUTPUT_STREAM_PROVIDES_SAMPLES | MFT_OUTPUT_STREAM_CAN_PROVIDE_SAMPLES)))
     {
+        /* The size is a minimum: audio transforms give their block alignment, and
+         * a buffer that small takes a frame at a time. */
+        DWORD size = info.cbSize ? info.cbSize * max(1, 0x10000 / info.cbSize) : 0x100000;
+
         if (FAILED(hr = MFCreateSample(&data.pSample))) return hr;
-        if (FAILED(hr = MFCreateAlignedMemoryBuffer(info.cbSize ? info.cbSize : 0x100000,
+        if (FAILED(hr = MFCreateAlignedMemoryBuffer(size,
                 info.cbAlignment ? info.cbAlignment - 1 : 0, &buffer)))
         {
             IMFSample_Release(data.pSample);
