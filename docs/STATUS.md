@@ -60,6 +60,19 @@ crash in `PrefetchAxis::Add`, and cross-app stress testing is in progress.
   the isolated session: the length counts up, Play works, OK inserts the
   speaker icon, the saved `media1.m4a` is 3.7 s of AAC with the tone. The
   MCI length bug was real too and is fixed (`e2e2772`, `tests/mci-record.c`).
+- **The launcher started nothing on the first signed-in launch** without
+  Segoe UI (`deb23e8`, in 0.1.35): under `set -e`, reading the
+  not-yet-written `cloud-fonts-attempt` stamp ended the script with status
+  1 and no message. Found starting Word in the validation copy.
+- **Dictate listens** (audit item: "interrupted the audio stream"). With
+  MediaCapture and MessageWebSocket (below) the Dictate toolbar opens with a
+  live microphone and the AugLoop session streams. No text arrives in the
+  parity copy: it has no tokens (below), Word reports host auth to AugLoop
+  and reconnects about 50 times a minute. The validation copy has tokens,
+  but its account is a work account whose ribbon has no Dictate, and its
+  WebView2 is 109, so Coach's pane stays blank there. Transcription and the
+  Coach report still need a check on a current prefix signed in with a
+  personal account.
 - **Insert > 3D Models works** (audit item: PowerPoint and Word said "An
   error occurred while importing this file"). Office converts the model in
   an AppContainer, its isolated conversion environment, running
