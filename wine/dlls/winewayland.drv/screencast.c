@@ -222,20 +222,22 @@ static BOOL load_libraries(void)
  *          Restore token
  *
  * The portal hands out a token with each started session that lets the next
- * session reuse the user's choice without asking. Keep it in the prefix.
+ * session reuse the user's choice without asking. Keep it in the prefix, one
+ * for each program: a token is only good for the application it was given to.
  */
 
 static HKEY open_driver_key(void)
 {
     static const WCHAR subkeyW[] = {'\\','S','o','f','t','w','a','r','e','\\','W','i','n','e',
                                     '\\','W','a','y','l','a','n','d',' ','D','r','i','v','e','r',0};
+    static const WCHAR screencastW[] = {'S','c','r','e','e','n','C','a','s','t'};
     DWORD_PTR sid_data[(sizeof(TOKEN_USER) + SECURITY_MAX_SID_SIZE) / sizeof(DWORD_PTR)];
     WCHAR pathW[256];
     char path[128];
     UNICODE_STRING nameW;
     OBJECT_ATTRIBUTES attr;
     DWORD len = sizeof(sid_data), i;
-    HANDLE key;
+    HANDLE key, parent;
     SID *sid;
 
     if (NtQueryInformationToken(GetCurrentThreadEffectiveToken(), TokenUser, sid_data, len, &len))
@@ -253,24 +255,39 @@ static HKEY open_driver_key(void)
     nameW.Buffer = pathW;
     nameW.Length = nameW.MaximumLength = (len + ARRAY_SIZE(subkeyW) - 1) * sizeof(WCHAR);
     InitializeObjectAttributes(&attr, &nameW, OBJ_CASE_INSENSITIVE, 0, NULL);
-    if (NtCreateKey(&key, KEY_ALL_ACCESS, &attr, 0, NULL, 0, NULL)) return 0;
+    if (NtCreateKey(&parent, KEY_ALL_ACCESS, &attr, 0, NULL, 0, NULL)) return 0;
+    nameW.Buffer = (WCHAR *)screencastW;
+    nameW.Length = nameW.MaximumLength = sizeof(screencastW);
+    InitializeObjectAttributes(&attr, &nameW, OBJ_CASE_INSENSITIVE, parent, NULL);
+    if (NtCreateKey(&key, KEY_ALL_ACCESS, &attr, 0, NULL, 0, NULL)) key = 0;
+    NtClose(parent);
     return key;
 }
 
-static const WCHAR token_valueW[] = {'S','c','r','e','e','n','C','a','s','t','R','e','s','t','o','r','e',
-                                     'T','o','k','e','n',0};
+/* The value is named after the program. */
+static BOOL token_value_name(WCHAR *name, size_t size, UNICODE_STRING *nameW)
+{
+    size_t i, len = process_name ? strlen(process_name) : 0;
+
+    if (!len || len >= size) return FALSE;
+    for (i = 0; i <= len; i++) name[i] = (unsigned char)process_name[i];
+    nameW->Buffer = name;
+    nameW->Length = nameW->MaximumLength = len * sizeof(WCHAR);
+    return TRUE;
+}
 
 static char *load_restore_token(void)
 {
     char buffer[offsetof(KEY_VALUE_PARTIAL_INFORMATION, Data[256 * sizeof(WCHAR)])];
     KEY_VALUE_PARTIAL_INFORMATION *info = (void *)buffer;
-    UNICODE_STRING nameW = RTL_CONSTANT_STRING(token_valueW);
     const WCHAR *data = (const WCHAR *)info->Data;
+    UNICODE_STRING nameW;
+    WCHAR name[MAX_PATH];
     char *token = NULL;
     HKEY key;
     ULONG size, i, count;
 
-    if (!(key = open_driver_key())) return NULL;
+    if (!token_value_name(name, ARRAY_SIZE(name), &nameW) || !(key = open_driver_key())) return NULL;
     if (!NtQueryValueKey(key, &nameW, KeyValuePartialInformation, info, sizeof(buffer), &size) &&
         info->Type == REG_SZ && (count = info->DataLength / sizeof(WCHAR)) &&
         (token = malloc(count + 1)))
@@ -290,12 +307,13 @@ static char *load_restore_token(void)
 
 static void save_restore_token(const char *token)
 {
-    UNICODE_STRING nameW = RTL_CONSTANT_STRING(token_valueW);
-    WCHAR dataW[256];
+    WCHAR dataW[256], name[MAX_PATH];
     size_t i, len = strlen(token);
+    UNICODE_STRING nameW;
     HKEY key;
 
-    if (len >= ARRAY_SIZE(dataW) || !(key = open_driver_key())) return;
+    if (len >= ARRAY_SIZE(dataW) || !token_value_name(name, ARRAY_SIZE(name), &nameW) ||
+        !(key = open_driver_key())) return;
     for (i = 0; i <= len; i++) dataW[i] = (unsigned char)token[i];
     NtSetValueKey(key, &nameW, 0, REG_SZ, dataW, (len + 1) * sizeof(WCHAR));
     NtClose(key);
