@@ -951,6 +951,14 @@ cmd_run() {
   (($#)) || die "usage: tuxoffice run <word|excel|powerpoint|outlook|onenote|access|publisher> [files...]"
   local app=$1; shift
   local exe; exe=$(app_field "$app" exe) || die "unknown app: $app"
+  # The desktop names an app after its systemd scope, as the screen sharing
+  # prompt of a screen recording does. Started from a terminal, Office would
+  # be named after the terminal: give it its own scope, as the menu does.
+  local cgroup; cgroup=$(cat /proc/self/cgroup 2>/dev/null) || cgroup=""
+  if [[ $cgroup =~ /app-[^/]*\.scope && ! $cgroup =~ /app-tuxoffice ]] &&
+     command -v systemd-run >/dev/null && systemd-run --user --scope --quiet --collect true 2>/dev/null; then
+    exec systemd-run --user --scope --quiet --collect --unit="app-tuxoffice\\x2d$app-$$.scope" -- "$TUX_SRC/tuxoffice" run "$app" "$@"
+  fi
   splash_start "$app"
   runner_env
   [[ -f "$OFFICE_ROOT/$exe" ]] || die "$(app_field "$app" name) is not installed; run: tuxoffice install"
