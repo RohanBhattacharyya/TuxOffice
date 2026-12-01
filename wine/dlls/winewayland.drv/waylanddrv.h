@@ -74,6 +74,7 @@ enum wayland_window_message
     WM_WAYLAND_FOREIGN_PARENT_CHANGED,
     WM_WAYLAND_FOREIGN_POPUP,
     WM_WAYLAND_FOREIGN_CURSOR,
+    WM_WAYLAND_RESTORE_REFUSED,
 };
 
 enum wayland_surface_config_state
@@ -251,6 +252,8 @@ struct wayland_window_config
     double scale;
     BOOL visible;
     BOOL managed;
+    /* The window is minimized; rect and state keep what it had before. */
+    BOOL minimized;
 };
 
 struct wayland_client_surface
@@ -298,6 +301,9 @@ struct wayland_surface
     RTL_ATOM imported_handle_atom;
     HWND foreign_parent_hwnd;
     BOOL foreign_activation_pending;
+    BOOL minimized; /* the compositor was asked to minimize the toplevel */
+    BOOL restore_requested; /* restored by the application, activation requested */
+    BOOL restore_refused; /* the compositor would not activate it: show it again */
     struct xdg_toplevel *parent_toplevel; /* the owner's, set with xdg_toplevel_set_parent */
 
     enum wayland_surface_role role;
@@ -349,6 +355,7 @@ void wayland_surface_update_foreign_parent(struct wayland_surface *surface);
 void wayland_activate_foreign_child(HWND hwnd, uint32_t serial);
 void wayland_forget_foreign_child(HWND hwnd);
 void wayland_surface_activate_from_token(HWND hwnd);
+void wayland_surface_request_restore(struct wayland_surface *surface);
 void wayland_surface_make_subsurface(struct wayland_surface *surface,
                                      struct wayland_surface *parent);
 void wayland_surface_clear_role(struct wayland_surface *surface);

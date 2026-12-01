@@ -163,7 +163,18 @@ static void wayland_win_data_get_config(struct wayland_win_data *data,
 {
     struct wayland_win_data *root_data;
     enum wayland_surface_config_state window_state = 0;
-    DWORD style;
+    DWORD style = NtUserGetWindowLongW(data->hwnd, GWL_STYLE);
+
+    /* A minimized window has the small iconic rectangle far off the screen.
+     * The compositor shows nothing of a minimized toplevel, and restores it
+     * as it was, so keep its geometry and state for then. */
+    conf->minimized = (style & WS_MINIMIZE) && !(style & WS_CHILD);
+    if (conf->minimized && !IsRectEmpty(&conf->rect))
+    {
+        conf->visible = (style & WS_VISIBLE) == WS_VISIBLE;
+        conf->managed = data->managed;
+        return;
+    }
 
     conf->rect = data->rects.window;
     conf->client_rect = data->rects.client;
@@ -181,7 +192,6 @@ static void wayland_win_data_get_config(struct wayland_win_data *data,
         OffsetRect(&conf->rect, x, y);
         OffsetRect(&conf->client_rect, x, y);
     }
-    style = NtUserGetWindowLongW(data->hwnd, GWL_STYLE);
 
     TRACE("window=%s style=%#x\n", wine_dbgstr_rect(&conf->rect), style);
 
@@ -272,6 +282,13 @@ static BOOL wayland_win_data_create_wayland_surface(struct wayland_win_data *dat
 
     update_input_region(surface, role, style, exstyle);
 
+    /* A window the application restored, which the compositor would not
+     * activate (PowerPoint after a screen recording, when the recorder had the
+     * focus): show it again. */
+    if (role == WAYLAND_SURFACE_ROLE_TOPLEVEL && surface->minimized && surface->restore_refused &&
+        !(style & WS_MINIMIZE))
+        wayland_surface_clear_role(surface);
+
     /* If the window is a visible toplevel make it a wayland
      * xdg_toplevel. Otherwise keep it role-less to avoid polluting the
      * compositor with empty xdg_toplevels. */
@@ -336,6 +353,18 @@ static void wayland_surface_update_state_toplevel(struct wayland_surface *surfac
            !(surface->current.state & WAYLAND_SURFACE_CONFIG_STATE_FULLSCREEN))
         {
             xdg_toplevel_set_fullscreen(surface->xdg_toplevel, NULL);
+        }
+
+        if (surface->window.minimized && !surface->minimized)
+        {
+            xdg_toplevel_set_minimized(surface->xdg_toplevel);
+            surface->minimized = TRUE;
+            surface->restore_requested = surface->restore_refused = FALSE;
+        }
+        else if (!surface->window.minimized && surface->minimized && !surface->restore_requested)
+        {
+            surface->restore_requested = TRUE;
+            wayland_surface_request_restore(surface);
         }
     }
     else
@@ -1041,7 +1070,10 @@ static void wayland_configure_window(HWND hwnd)
     if (window_width == 0 || window_height == 0) flags |= SWP_NOSIZE;
 
     style = NtUserGetWindowLongW(hwnd, GWL_STYLE);
-    if (!(state & WAYLAND_SURFACE_CONFIG_STATE_MAXIMIZED) != !(style & WS_MAXIMIZE))
+    /* A minimized window keeps its iconic place; it is restored through
+     * Win32, which sets its size and maximized state again. */
+    if (style & WS_MINIMIZE) flags |= SWP_NOSIZE;
+    else if (!(state & WAYLAND_SURFACE_CONFIG_STATE_MAXIMIZED) != !(style & WS_MAXIMIZE))
         NtUserSetWindowLong(hwnd, GWL_STYLE, style ^ WS_MAXIMIZE, FALSE);
 
     /* The Wayland maximized and fullscreen states are very strict about
@@ -1125,6 +1157,20 @@ LRESULT WAYLAND_WindowMessage(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         wayland_configure_window(hwnd);
         return 0;
     case WM_WAYLAND_SET_FOREGROUND:
+        /* The compositor restored a minimized window, from the taskbar for
+         * example: restore it as Windows does when its button is clicked. */
+        if (NtUserGetWindowLongW(hwnd, GWL_STYLE) & WS_MINIMIZE)
+        {
+            struct wayland_win_data *data;
+
+            if ((data = wayland_win_data_get(hwnd)))
+            {
+                if (data->wayland_surface)
+                    data->wayland_surface->minimized = data->wayland_surface->restore_requested = FALSE;
+                wayland_win_data_release(data);
+            }
+            send_message(hwnd, WM_SYSCOMMAND, SC_RESTORE, 0);
+        }
         NtUserSetForegroundWindowInternal(hwnd);
         return 0;
     case WM_WAYLAND_KEYBOARD_LEAVE:
@@ -1133,6 +1179,24 @@ LRESULT WAYLAND_WindowMessage(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
     case WM_WAYLAND_ACTIVATE_FOREIGN:
         wayland_surface_activate_from_token(hwnd);
         return 0;
+    case WM_WAYLAND_RESTORE_REFUSED:
+    {
+        struct wayland_win_data *data;
+        BOOL remap = FALSE;
+
+        if ((data = wayland_win_data_get(hwnd)))
+        {
+            struct wayland_surface *surface = data->wayland_surface;
+
+            if (surface && surface->minimized && !(NtUserGetWindowLongW(hwnd, GWL_STYLE) & WS_MINIMIZE))
+                remap = surface->restore_refused = TRUE;
+            wayland_win_data_release(data);
+        }
+        if (remap)
+            NtUserSetWindowPos(hwnd, 0, 0, 0, 0, 0, SWP_NOSIZE | SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE |
+                               SWP_NOOWNERZORDER | SWP_FRAMECHANGED);
+        return 0;
+    }
     default:
         FIXME("got window msg %x hwnd %p wp %lx lp %lx\n", msg, hwnd, (long)wp, lp);
         return 0;
@@ -1350,7 +1414,13 @@ BOOL set_window_surface_contents(HWND hwnd, struct wayland_shm_buffer *shm_buffe
 
     if (!(data = wayland_win_data_get(hwnd))) return FALSE;
 
-    if ((wayland_surface = data->wayland_surface))
+    if ((wayland_surface = data->wayland_surface) && wayland_surface->window.minimized)
+    {
+        /* The iconic window's pixels are not shown; the restored window
+         * paints again. */
+        committed = TRUE;
+    }
+    else if (wayland_surface)
     {
         if (wayland_surface_reconfigure(wayland_surface))
         {

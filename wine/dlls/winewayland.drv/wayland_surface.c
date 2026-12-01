@@ -113,6 +113,59 @@ static const struct xdg_activation_token_v1_listener foreign_activation_token_li
     foreign_activation_token_handle_done,
 };
 
+/* KWin answers a client that does not have the focus with a token it will
+ * not honour, so the window would stay minimized: show it again instead. */
+static void restore_token_handle_done(void *private, struct xdg_activation_token_v1 *token,
+                                      const char *token_string)
+{
+    struct foreign_activation_request *request = private;
+
+    TRACE("restore hwnd=%p token=%s\n", request->child, token_string);
+    if (request->token == token && !strncmp(token_string, "not-granted", 11))
+    {
+        NtUserPostMessage(request->child, WM_WAYLAND_RESTORE_REFUSED, 0, 0);
+        xdg_activation_token_v1_destroy(token);
+        free(request);
+        return;
+    }
+    foreign_activation_token_handle_done(private, token, token_string);
+}
+
+static const struct xdg_activation_token_v1_listener restore_token_listener =
+{
+    restore_token_handle_done,
+};
+
+/* Wayland has no request to unminimize a toplevel; activating it does. */
+void wayland_surface_request_restore(struct wayland_surface *surface)
+{
+    struct foreign_activation_request *request;
+    struct wl_seat *seat;
+    uint32_t serial = InterlockedCompareExchange(&process_wayland.input_serial, 0, 0);
+
+    if (!process_wayland.xdg_activation_v1 || !surface->wl_surface ||
+        !(request = calloc(1, sizeof(*request))))
+    {
+        NtUserPostMessage(surface->hwnd, WM_WAYLAND_RESTORE_REFUSED, 0, 0);
+        return;
+    }
+    request->child = surface->hwnd;
+    if (!(request->token = xdg_activation_v1_get_activation_token(process_wayland.xdg_activation_v1)))
+    {
+        free(request);
+        NtUserPostMessage(surface->hwnd, WM_WAYLAND_RESTORE_REFUSED, 0, 0);
+        return;
+    }
+    xdg_activation_token_v1_add_listener(request->token, &restore_token_listener, request);
+    pthread_mutex_lock(&process_wayland.seat.mutex);
+    if ((seat = process_wayland.seat.wl_seat) && serial)
+        xdg_activation_token_v1_set_serial(request->token, serial, seat);
+    pthread_mutex_unlock(&process_wayland.seat.mutex);
+    xdg_activation_token_v1_set_surface(request->token, surface->wl_surface);
+    xdg_activation_token_v1_commit(request->token);
+    wl_display_flush(process_wayland.wl_display);
+}
+
 static void wayland_request_surface_activation(struct wayland_surface *surface)
 {
     struct foreign_activation_request *request;
@@ -197,11 +250,14 @@ void wayland_surface_activate_from_token(HWND hwnd)
     if (process_wayland.xdg_activation_v1 && atom_get_ascii(atom, token, sizeof(token)) &&
         (data = wayland_win_data_get(hwnd)))
     {
-        if (data->wayland_surface && wayland_surface_is_toplevel(data->wayland_surface))
+        struct wayland_surface *surface = data->wayland_surface;
+
+        if (surface && wayland_surface_is_toplevel(surface) &&
+            !(surface->minimized && (NtUserGetWindowLongW(hwnd, GWL_STYLE) & WS_MINIMIZE)))
         {
-            xdg_activation_v1_activate(process_wayland.xdg_activation_v1, token,
-                                       data->wayland_surface->wl_surface);
+            xdg_activation_v1_activate(process_wayland.xdg_activation_v1, token, surface->wl_surface);
             wl_display_flush(process_wayland.wl_display);
+            surface->minimized = surface->restore_requested = FALSE;
         }
         wayland_win_data_release(data);
     }
@@ -753,6 +809,7 @@ void wayland_surface_clear_role(struct wayland_surface *surface)
 
     surface->content_width = 0;
     surface->content_height = 0;
+    surface->minimized = surface->restore_requested = surface->restore_refused = FALSE;
 
     wl_display_flush(process_wayland.wl_display);
 }
