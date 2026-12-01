@@ -28,6 +28,51 @@ crash in `PrefetchAxis::Add`, and cross-app stress testing is in progress.
 
 ## Changes in this session
 
+- **PowerPoint's Screen Recording records** (Insert > Screen Recording; the
+  area chooser took no drag, then the recording failed or stayed empty).
+  In order of discovery: the area chooser went into PowerPoint's window,
+  which then minimized, because an unowned tool popup is hosted in the
+  window under its centre (`581a37a`; a popup covering the whole window is
+  an overlay of its own); the outline over it kept the pointer, as a window
+  made click-through after it was shown kept its input region (`47947b1`);
+  the microphone goes through the Voice Capture DSP in filter mode, which
+  Wine lacked (`34c295b`: Proton's mfwmaaec, backported in a Codex session
+  on 28 November, finished here; it refused input while its resampler held
+  output, which ended the recording in the countdown); the MP4 sink got AAC
+  without codec data and could not start (`e2c4dbd`); and Wayland gives no
+  screen pixels at all. Screen reads (BitBlt from GetDC(0) or
+  CreateDC("DISPLAY")) now go through the desktop's ScreenCast portal over
+  PipeWire (`67a7d10`, `67512f9`): the user picks the screens once, the
+  portal's restore token in the prefix keeps the choice (also across
+  sessions), and a full 2560x1600 read takes 2.5 ms. Only the recorder or a
+  read of a whole monitor starts a capture, so small UI reads never bring up
+  the chooser. The portal's cursor metadata answers GetCursorPos while the
+  pointer is over no window of the process: the recorder's toolbar, the only
+  way to stop (its Win+Shift+Q hotkey cannot be registered), appears when the
+  pointer reaches the top of the screen. Checked in the isolated session with
+  the capture fixture: area, record, stop, the video is inserted and plays
+  back the recorded windows. **Screen Clipping** works through the same path
+  (the clip shows the windows under it).
+- **Minimize works** (any app's Minimize button left a 160x37 scrap of the
+  title bar on the screen, and a restored window came back half off the
+  screen): windows are minimized in the compositor and restored from the
+  taskbar; a window the application restores itself is activated, or shown
+  again when the compositor refuses (`49f9296`). Restoring also left
+  PowerPoint's slide list, slide, Designer pane and status bar white: a GPU
+  child cropped to one pixel while its window was iconic kept that crop until
+  its next present (`7a1b2b9`).
+- **Tests:** `tests/screen-read.c` (reads and times screen reads),
+  `tests/mf-aec.c` (the DSP as the recorder drives it; the old code refused
+  33 of 150 inputs). office-suite (Word 11, Excel 17, PowerPoint 8) and both
+  multi-app smoke rounds pass on the candidate. The isolated session no longer
+  lets its portal start the desktop's ksecretd (`d727954`). Packages build with
+  and recommend libpipewire (`bb4c685`).
+- **Still open:** the portal names the app after its systemd scope (Konsole in
+  the test session). The Eyedropper's small reads start no capture, so it
+  still picks nothing outside a running one. winedmo.so needs FFmpeg 6
+  (libavutil.so.58); on this system (FFmpeg 9) the MP4 source falls back to
+  GStreamer, which plays the recordings.
+
 - **PowerPoint's Record tab records** (from the feature audit: Record > From
   Beginning / From Current Slide crashed on the `MFCreateAggregateSource`
   stub). Recording the camera and microphone needed, in order of discovery:
