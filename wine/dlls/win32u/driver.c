@@ -321,7 +321,32 @@ static DWORD nulldrv_GetGlyphOutline( PHYSDEV dev, UINT ch, UINT format, LPGLYPH
 static DWORD nulldrv_GetImage( PHYSDEV dev, BITMAPINFO *info, struct gdi_image_bits *bits,
                                struct bitblt_coords *src )
 {
-    return ERROR_NOT_SUPPORTED;
+    DC *dc = get_nulldrv_dc( dev );
+    HWND hwnd;
+    int x, y;
+    DWORD ret;
+
+    /* A display driver that draws windows only through window surfaces has
+     * no DCs of its own, but may still read the screen: give it reads from
+     * the DCs of the whole screen, in screen coordinates. */
+    if (!dc->is_display || user_driver->dc_funcs.pCreateDC || !user_driver->dc_funcs.pGetImage)
+        return ERROR_NOT_SUPPORTED;
+    if ((hwnd = NtUserWindowFromDC( dc->hSelf )) && hwnd != get_desktop_window())
+        return ERROR_NOT_SUPPORTED;
+
+    x = dc->attr->vis_rect.left;
+    y = dc->attr->vis_rect.top;
+    src->x += x;
+    src->y += y;
+    OffsetRect( &src->visrect, x, y );
+    ret = user_driver->dc_funcs.pGetImage( dev, info, bits, src );
+    if (ret)
+    {
+        src->x -= x;
+        src->y -= y;
+        OffsetRect( &src->visrect, -x, -y );
+    }
+    return ret;
 }
 
 static DWORD nulldrv_GetKerningPairs( PHYSDEV dev, DWORD count, LPKERNINGPAIR pairs )
