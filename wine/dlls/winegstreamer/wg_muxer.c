@@ -359,6 +359,8 @@ NTSTATUS wg_muxer_add_stream(void *args)
     /* Create stream my_src pad. */
     if (!(stream->my_src_caps = wg_format_to_caps(params->format)))
         goto out;
+    if (!gst_caps_is_fixed(stream->my_src_caps))
+        GST_WARNING("Stream %u caps %" GST_PTR_FORMAT " are not fixed.", stream->id, stream->my_src_caps);
     if (!(template = gst_pad_template_new("src", GST_PAD_SRC, GST_PAD_ALWAYS, stream->my_src_caps)))
         goto out;
     sprintf(src_pad_name, "wg_muxer_stream_src_%u", stream->id);

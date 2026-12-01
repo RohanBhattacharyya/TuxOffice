@@ -583,26 +583,64 @@ static void mf_media_type_to_wg_format_audio_mpeg_layer3(IMFMediaType *type, con
     format->u.audio.layer = 3;
 }
 
+/* MF_MT_USER_DATA for an AAC-LC type: for MFAudioFormat_AAC the HEAACWAVEINFO
+ * fields after the WAVEFORMATEX, then the AudioSpecificConfig; for raw AAC
+ * the AudioSpecificConfig alone. Returns its size, or 0. */
+static UINT32 make_aac_codec_data(IMFMediaType *type, BOOL raw_aac, BYTE *data)
+{
+    static const UINT32 rates[] = {96000, 88200, 64000, 48000, 44100, 32000, 24000, 22050, 16000, 12000, 11025, 8000, 7350};
+    static const size_t waveinfo_size = sizeof(HEAACWAVEINFO) - sizeof(WAVEFORMATEX);
+    UINT32 rate, channels, index, size = 0;
+
+    if (FAILED(IMFMediaType_GetUINT32(type, &MF_MT_AUDIO_SAMPLES_PER_SECOND, &rate))
+            || FAILED(IMFMediaType_GetUINT32(type, &MF_MT_AUDIO_NUM_CHANNELS, &channels))
+            || !channels || channels > 7)
+        return 0;
+    for (index = 0; index < ARRAY_SIZE(rates); index++) if (rates[index] == rate) break;
+    if (index == ARRAY_SIZE(rates)) return 0;
+
+    if (!raw_aac)
+    {
+        HEAACWAVEINFO info = {.wAudioProfileLevelIndication = 0x29};
+        UINT32 value;
+
+        if (SUCCEEDED(IMFMediaType_GetUINT32(type, &MF_MT_AAC_PAYLOAD_TYPE, &value))) info.wPayloadType = value;
+        if (SUCCEEDED(IMFMediaType_GetUINT32(type, &MF_MT_AAC_AUDIO_PROFILE_LEVEL_INDICATION, &value)))
+            info.wAudioProfileLevelIndication = value;
+        memcpy(data, &info.wfx + 1, waveinfo_size);
+        size = waveinfo_size;
+    }
+    /* object type 2 (AAC LC), sampling frequency index, channel configuration */
+    data[size++] = (2 << 3) | (index >> 1);
+    data[size++] = ((index & 1) << 7) | (channels << 3);
+    return size;
+}
+
 static void mf_media_type_to_wg_format_audio_mpeg4(IMFMediaType *type, const GUID *subtype, struct wg_format *format)
 {
     BYTE buffer[sizeof(HEAACWAVEFORMAT) + 64];
     static const size_t waveinfo_size = sizeof(HEAACWAVEINFO) - sizeof(WAVEFORMATEX);
     HEAACWAVEFORMAT *wfx = (HEAACWAVEFORMAT *)buffer;
     UINT32 codec_data_size;
-    BOOL raw_aac;
+    BOOL raw_aac = IsEqualGUID(subtype, &MFAudioFormat_RAW_AAC);
 
     wfx->wfInfo.wfx.cbSize = sizeof(buffer) - sizeof(wfx->wfInfo.wfx);
     if (FAILED(IMFMediaType_GetBlob(type, &MF_MT_USER_DATA, (BYTE *)(&wfx->wfInfo.wfx + 1),
             wfx->wfInfo.wfx.cbSize, &codec_data_size)))
     {
-        FIXME("Codec data is not set.\n");
-        return;
+        /* The type an application gives a sink for encoded audio, as the
+         * output of a sink writer stream, need not carry the codec data:
+         * describe AAC-LC, as the encoder makes, from the rate and channels. */
+        if (!(codec_data_size = make_aac_codec_data(type, raw_aac, (BYTE *)(&wfx->wfInfo.wfx + 1))))
+        {
+            FIXME("Codec data is not set.\n");
+            return;
+        }
     }
 
     /* The codec data of a wg_format starts with the HEAACWAVEINFO fields after
      * the WAVEFORMATEX, as it does from caps; raw AAC has the bare
      * AudioSpecificConfig, so give it the fields. */
-    raw_aac = IsEqualGUID(subtype, &MFAudioFormat_RAW_AAC);
     if (FAILED(IMFMediaType_GetUINT32(type, &MF_MT_AAC_PAYLOAD_TYPE, &format->u.audio.payload_type)))
         format->u.audio.payload_type = 0;
     if (codec_data_size + (raw_aac ? waveinfo_size : 0) > sizeof(format->u.audio.codec_data))
@@ -936,4 +974,7 @@ void mf_media_type_to_wg_format(IMFMediaType *type, struct wg_format *format)
     }
     else
         FIXME("Unrecognized major type %s.\n", debugstr_guid(&major_type));
+
+    if (format->major_type == WG_MAJOR_TYPE_UNKNOWN)
+        FIXME("Unsupported media type %s %s.\n", debugstr_guid(&major_type), debugstr_guid(&subtype));
 }
