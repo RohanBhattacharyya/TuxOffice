@@ -55,6 +55,7 @@ overrides:
       - xdg-desktop-portal
       - mesa-vulkan-drivers
       - libpulse0
+      - libpipewire-0.3-0t64 | libpipewire-0.3-0
       - libx11-6
       - libxext6
       - gstreamer1.0-plugins-base
@@ -84,6 +85,7 @@ overrides:
     recommends:
       - xdg-desktop-portal
       - libpulse.so.0()(64bit)
+      - libpipewire-0.3.so.0()(64bit)
       - libgstreamer-1.0.so.0()(64bit)
       - libgstapp-1.0.so.0()(64bit)
   archlinux:

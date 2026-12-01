@@ -10,9 +10,10 @@ url="@HOMEPAGE@"
 license=('LGPL-2.1-or-later')
 depends=('bash' 'curl' 'python' 'unzip' 'cabextract' '7zip' 'libunwind' 'vulkan-icd-loader' 'wayland'
          'libxkbcommon' 'libglvnd' 'freetype2' 'fontconfig' 'gnutls' 'libsecret' 'dbus' 'systemd-libs')
-optdepends=('xdg-desktop-portal: the desktop file chooser for Open and Save As'
+optdepends=('xdg-desktop-portal: the desktop file chooser for Open and Save As, and screen recording'
             'vulkan-driver: GPU rendering'
             'libpulse: sound'
+            'libpipewire: screen recording and screenshots'
             'gst-plugins-base-libs: audio and video in documents and presentations'
             'gst-plugins-good: more audio and video formats'
             'libx11: X11 sessions')
