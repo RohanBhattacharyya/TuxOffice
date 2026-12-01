@@ -322,6 +322,26 @@ void detach_client_surfaces( HWND hwnd )
     pthread_mutex_unlock( &surfaces_lock );
 }
 
+/* Whether the GPU draws over part of a screen rectangle, in the coordinates
+ * of the given DPI, inside the toplevel of a window. */
+BOOL client_surfaces_overlap( HWND hwnd, const RECT *rect, UINT dpi )
+{
+    HWND root = NtUserGetAncestor( hwnd, GA_ROOT );
+    struct client_surface *surface;
+    RECT window;
+    BOOL ret = FALSE;
+
+    pthread_mutex_lock( &surfaces_lock );
+    LIST_FOR_EACH_ENTRY( surface, &client_surfaces, struct client_surface, entry )
+    {
+        if (NtUserGetAncestor( surface->hwnd, GA_ROOT ) != root) continue;
+        if (!get_window_rect( surface->hwnd, &window, dpi )) continue;
+        if ((ret = intersect_rect( &window, &window, rect ))) break;
+    }
+    pthread_mutex_unlock( &surfaces_lock );
+    return ret;
+}
+
 static void update_client_surfaces( HWND hwnd )
 {
     struct client_surface *surface, *next;

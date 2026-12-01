@@ -744,11 +744,44 @@ static BOOL windrv_ExtTextOut( PHYSDEV dev, INT x, INT y, UINT flags, const RECT
     return ret;
 }
 
+/* What the GPU draws in a window is not in its window surface: a window
+ * showing a Direct3D or DirectComposition image has only its background
+ * there. A display driver that reads the screen can give what is shown, as
+ * Office's Eyedropper picks from the slide. */
+static DWORD get_composited_image( PHYSDEV dev, BITMAPINFO *info, struct gdi_image_bits *bits,
+                                   struct bitblt_coords *src )
+{
+    DC *dc = get_physdev_dc( dev );
+    int x = dc->attr->vis_rect.left, y = dc->attr->vis_rect.top;
+    RECT rect = src->visrect;
+    HWND hwnd;
+    DWORD ret;
+
+    if (!bits || user_driver->dc_funcs.pCreateDC || !user_driver->dc_funcs.pGetImage)
+        return ERROR_NOT_SUPPORTED;
+    if (!(hwnd = NtUserWindowFromDC( dc->hSelf ))) return ERROR_NOT_SUPPORTED;
+    OffsetRect( &rect, x, y );
+    if (!client_surfaces_overlap( hwnd, &rect, get_dpi_for_window( hwnd ) )) return ERROR_NOT_SUPPORTED;
+
+    src->x += x;
+    src->y += y;
+    src->visrect = rect;
+    if ((ret = user_driver->dc_funcs.pGetImage( dev, info, bits, src )))
+    {
+        src->x -= x;
+        src->y -= y;
+        OffsetRect( &src->visrect, -x, -y );
+    }
+    return ret;
+}
+
 static DWORD windrv_GetImage( PHYSDEV dev, BITMAPINFO *info,
                               struct gdi_image_bits *bits, struct bitblt_coords *src )
 {
     struct windrv_physdev *physdev = get_windrv_physdev( dev );
     DWORD ret;
+
+    if (!get_composited_image( dev, info, bits, src )) return ERROR_SUCCESS;
 
     lock_surface( physdev );
     dev = GET_NEXT_PHYSDEV( dev, pGetImage );
@@ -780,7 +813,26 @@ static DWORD windrv_GetImage( PHYSDEV dev, BITMAPINFO *info,
 static COLORREF windrv_GetPixel( PHYSDEV dev, INT x, INT y )
 {
     struct windrv_physdev *physdev = get_windrv_physdev( dev );
+    char buffer[FIELD_OFFSET( BITMAPINFO, bmiColors[256] )];
+    BITMAPINFO *info = (BITMAPINFO *)buffer;
+    struct gdi_image_bits bits;
+    struct bitblt_coords src;
     COLORREF ret;
+
+    src.visrect.left = x;
+    src.visrect.top = y;
+    lp_to_dp( get_physdev_dc( dev ), (POINT *)&src.visrect, 1 );
+    src.visrect.right = src.visrect.left + 1;
+    src.visrect.bottom = src.visrect.top + 1;
+    src.x = src.visrect.left;
+    src.y = src.visrect.top;
+    src.width = src.height = 1;
+    if (!get_composited_image( dev, info, &bits, &src ))
+    {
+        ret = get_pixel_bitmapinfo( info, bits.ptr, &src );
+        if (bits.free) bits.free( &bits );
+        return ret;
+    }
 
     lock_surface( physdev );
     dev = GET_NEXT_PHYSDEV( dev, pGetPixel );

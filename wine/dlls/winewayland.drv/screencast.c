@@ -923,9 +923,9 @@ static BOOL start_capture(void)
 }
 
 /* Starting a capture shows the portal's chooser. Allow it for reads that are
- * a screenshot or a recording, not for the small reads some UI code makes
- * (saving what is under a drag image, for example), where a sudden screen
- * sharing prompt would be wrong. */
+ * a screenshot, a recording or a colour pick, not for the other small reads
+ * some UI code makes (saving what is under a drag image, for example), where
+ * a sudden screen sharing prompt would be wrong. */
 static BOOL capture_allowed(const RECT *rect)
 {
     RECT output, virtual_rect = NtUserGetVirtualScreenRect(MDT_RAW_DPI);
@@ -933,6 +933,8 @@ static BOOL capture_allowed(const RECT *rect)
     MONITORINFO info = {.cbSize = sizeof(info)};
 
     if (process_name && !strcmp(process_name, "msosrec.exe")) return TRUE;
+    /* A few pixels are an eyedropper's. */
+    if ((rect->right - rect->left) * (rect->bottom - rect->top) <= 16) return TRUE;
     /* A read of a whole monitor, or more, is a screenshot. */
     if (!intersect_rect(&output, rect, &virtual_rect)) return FALSE;
     monitor = NtUserMonitorFromRect(&output, MONITOR_DEFAULTTONEAREST);
