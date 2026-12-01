@@ -20,8 +20,19 @@ if [[ ${1:-} != --inside ]]; then
 fi
 out=$2
 export WAYLAND_DISPLAY="tuxoffice-test-$$"
+# The portal would also start the desktop's Secret portal, ksecretd, on this
+# bus, which can open the user's real wallet. The session has none.
+mkdir -p "$out/portal-config/xdg-desktop-portal"
+cat >"$out/portal-config/xdg-desktop-portal/kde-portals.conf" <<'EOF'
+[preferred]
+default=kde
+org.freedesktop.impl.portal.Settings=kde;gtk;
+org.freedesktop.impl.portal.Secret=none
+org.freedesktop.impl.portal.Notification=plasmanotify
+EOF
 dbus-update-activation-environment WAYLAND_DISPLAY="$WAYLAND_DISPLAY" QT_QPA_PLATFORM=wayland \
-  XDG_CURRENT_DESKTOP=KDE XDG_SESSION_TYPE=wayland
+  XDG_CURRENT_DESKTOP=KDE XDG_SESSION_TYPE=wayland \
+  XDG_CONFIG_DIRS="$out/portal-config:${XDG_CONFIG_DIRS:-/etc/xdg}"
 export TUXOFFICE_HOME="$out/home" TUXOFFICE_PREFIX="$out/home/prefix"
 export TUXOFFICE_SCALE=1.25 XDG_CONFIG_HOME="$out/config"
 export QT_LOGGING_TO_CONSOLE=1
