@@ -220,6 +220,23 @@ static void reapply_cursor_clipping(void)
     NtUserSetThreadDpiAwarenessContext(context);
 }
 
+/* Pass through mouse events for layered, transparent windows, to match
+ * Windows behavior. Child windows only get a subsurface to host their
+ * client surface; their pointer input belongs to the toplevel, which
+ * routes it to the right child by position. */
+static void update_input_region(struct wayland_surface *surface, enum wayland_surface_role role,
+                                DWORD style, DWORD exstyle)
+{
+    struct wl_region *input_region;
+
+    input_region = (((exstyle & WS_EX_TRANSPARENT) && (exstyle & WS_EX_LAYERED)) ||
+                    (role == WAYLAND_SURFACE_ROLE_SUBSURFACE && (style & WS_CHILD))) ?
+                   wl_compositor_create_region(process_wayland.wl_compositor) :
+                   NULL;
+    wl_surface_set_input_region(surface->wl_surface, input_region);
+    if (input_region) wl_region_destroy(input_region);
+}
+
 static BOOL wayland_win_data_create_wayland_surface(struct wayland_win_data *data, struct wayland_surface *toplevel_surface)
 {
     struct wayland_client_surface *client = data->client_surface;
@@ -228,7 +245,6 @@ static BOOL wayland_win_data_create_wayland_surface(struct wayland_win_data *dat
     BOOL visible;
     DWORD style = NtUserGetWindowLongW(data->hwnd, GWL_STYLE);
     DWORD exstyle = NtUserGetWindowLongW(data->hwnd, GWL_EXSTYLE);
-    struct wl_region *input_region;
 
     TRACE("hwnd=%p\n", data->hwnd);
 
@@ -254,16 +270,7 @@ static BOOL wayland_win_data_create_wayland_surface(struct wayland_win_data *dat
 
     if (!(surface = data->wayland_surface) && !(surface = wayland_surface_create(data->hwnd))) return FALSE;
 
-    /* Pass through mouse events for layered, transparent windows, to match
-     * Windows behavior. Child windows only get a subsurface to host their
-     * client surface; their pointer input belongs to the toplevel, which
-     * routes it to the right child by position. */
-    input_region = (((exstyle & WS_EX_TRANSPARENT) && (exstyle & WS_EX_LAYERED)) ||
-                    (role == WAYLAND_SURFACE_ROLE_SUBSURFACE && (style & WS_CHILD))) ?
-                   wl_compositor_create_region(process_wayland.wl_compositor) :
-                   NULL;
-    wl_surface_set_input_region(surface->wl_surface, input_region);
-    if (input_region) wl_region_destroy(input_region);
+    update_input_region(surface, role, style, exstyle);
 
     /* If the window is a visible toplevel make it a wayland
      * xdg_toplevel. Otherwise keep it role-less to avoid polluting the
@@ -1200,6 +1207,18 @@ void WAYLAND_SetWindowStyle(HWND hwnd, INT offset, STYLESTRUCT *style)
     /* Changing WS_EX_LAYERED resets attributes */
     if (offset == GWL_EXSTYLE && (changed & WS_EX_LAYERED))
         data->layered_attribs_set = FALSE;
+
+    /* A window that becomes click-through, as the outline PowerPoint's
+     * screen recorder lays over its area chooser, lets the pointer go
+     * through it from now on. */
+    if (offset == GWL_EXSTYLE && (changed & (WS_EX_LAYERED | WS_EX_TRANSPARENT)) &&
+        data->wayland_surface && data->wayland_surface->wl_surface)
+    {
+        update_input_region(data->wayland_surface, data->wayland_surface->role,
+                            NtUserGetWindowLongW(hwnd, GWL_STYLE), style->styleNew);
+        wl_surface_commit(data->wayland_surface->wl_surface);
+        wl_display_flush(process_wayland.wl_display);
+    }
 
     wayland_win_data_release(data);
 }
