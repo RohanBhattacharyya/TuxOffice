@@ -1140,8 +1140,10 @@ static BOOL wayland_surface_reconfigure_client(struct wayland_surface *surface,
     /* Size and crop are surface state that only a present commits. Once
      * presents report their image size, leave them to presents, except when
      * the window now extends past its parent: the current image would show
-     * outside the window until the next present, so crop it now. */
-    if (!client->presenting && client->present_width && !crop) return moved;
+     * outside the window until the next present, so crop it now. Undo a crop
+     * now as well: a window that does not change, as an Office pane after
+     * its frame was minimized and restored, may never present again. */
+    if (!client->presenting && client->present_width && !crop && !client->cropped) return moved;
 
     if (crop)
     {
