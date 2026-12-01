@@ -67,11 +67,27 @@ crash in `PrefetchAxis::Add`, and cross-app stress testing is in progress.
   multi-app smoke rounds pass on the candidate. The isolated session no longer
   lets its portal start the desktop's ksecretd (`d727954`). Packages build with
   and recommend libpipewire (`bb4c685`).
-- **Still open:** the portal names the app after its systemd scope (Konsole in
-  the test session). The Eyedropper's small reads start no capture, so it
-  still picks nothing outside a running one. winedmo.so needs FFmpeg 6
-  (libavutil.so.58); on this system (FFmpeg 9) the MP4 source falls back to
-  GStreamer, which plays the recordings.
+- **Released as 0.1.37** (`056d851`, dist/0.1.37).
+- **The Eyedropper picks the slide's colours** (it picked white everywhere):
+  it reads the document window's DC with GetPixel, and a window surface has
+  only the background under what DirectComposition draws. Window DC reads
+  that the GPU draws over now come from the screen, and a colour pick may
+  start the capture (`5e4d93c`): RGB(21,96,130) "Dark Teal" over a teal
+  rectangle, and a white shape picks up another shape's teal. Only a read
+  under the pointer, over a window of the process, starts a capture: Word,
+  Excel and PowerPoint read one pixel at (0,0) while exporting a PDF, and a
+  first version that let any few-pixel read start one blocked the export on
+  the chooser (office-suite caught it).
+- **The screen sharing prompt names the app** ("Microsoft PowerPoint"): the
+  portal names it after its systemd scope, which from a terminal was the
+  terminal's; the launcher gives itself an `app-tuxoffice-<app>` scope there,
+  as the menu does (`e037bcc`). Restore tokens are per program, as the portal
+  ties each to one app (`3fdee85`).
+- **winedmo and FFmpeg, no change:** Soda's winedmo.so needs FFmpeg 6
+  (libavutil.so.58) and does not load with FFmpeg 7 or later. Every source
+  that uses it (MP4, ASF, AVI) then falls back to GStreamer, which plays the
+  screen recordings, so bundling FFmpeg 6 would add size and codec licensing
+  questions for no gain.
 
 - **PowerPoint's Record tab records** (from the feature audit: Record > From
   Beginning / From Current Slide crashed on the `MFCreateAggregateSource`
