@@ -34,7 +34,7 @@ mkdir -p "$BUILD"
 cd "$BUILD"
 # configure leaves out what it can't find, so run it again when the libraries
 # available for optional modules change, as when the build image gains one.
-dependencies=$(for package in sdl2 gstreamer-1.0 gstreamer-video-1.0 libudev wayland-client vulkan dbus-1 libsecret-1; do
+dependencies=$(for package in sdl2 gstreamer-1.0 gstreamer-video-1.0 libudev wayland-client vulkan dbus-1 libsecret-1 libpipewire-0.3; do
   printf '%s=%s ' "$package" "$(pkg-config --modversion "$package" 2>/dev/null)"; done)
 if [[ ! -f Makefile || "$SRC/configure" -nt Makefile ||
       "$(cat .tuxoffice-dependencies 2>/dev/null)" != "$dependencies" ]]; then

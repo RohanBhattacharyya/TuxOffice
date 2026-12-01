@@ -200,6 +200,66 @@ static void output_info_array_arrange_physical_coords(struct wl_array *output_in
     }
 }
 
+static void get_output_info_array(struct wl_array *array)
+{
+    struct wayland_output *output;
+    struct output_info *info;
+
+    wl_array_init(array);
+    wl_list_for_each(output, &process_wayland.output_list, link)
+    {
+        if (!output->current.current_mode) continue;
+        if ((info = wl_array_add(array, sizeof(*info)))) info->output = &output->current;
+        else ERR("Failed to allocate space for output_info\n");
+    }
+    output_info_array_arrange_physical_coords(array);
+}
+
+/* Screen capture streams describe their area in the compositor's logical
+ * coordinates. Translate such an area, a single output or all of them, into
+ * the physical pixel coordinates of the GDI display devices. With no area,
+ * use the only output there is. */
+BOOL wayland_output_rect_from_logical(const RECT *logical, RECT *rect)
+{
+    RECT all_logical = {0}, all = {0}, output_logical, output_rect;
+    struct wl_array array;
+    struct output_info *info;
+    unsigned int count = 0;
+    BOOL found = FALSE;
+
+    pthread_mutex_lock(&process_wayland.output_mutex);
+    get_output_info_array(&array);
+    wl_array_for_each(info, &array)
+    {
+        struct wayland_output_state *output = info->output;
+
+        SetRect(&output_logical, output->logical_x, output->logical_y,
+                output->logical_x + output->logical_w, output->logical_y + output->logical_h);
+        SetRect(&output_rect, info->x, info->y, info->x + output->current_mode->width,
+                info->y + output->current_mode->height);
+        union_rect(&all_logical, &all_logical, &output_logical);
+        union_rect(&all, &all, &output_rect);
+        count++;
+        if (logical && EqualRect(logical, &output_logical))
+        {
+            *rect = output_rect;
+            found = TRUE;
+            break;
+        }
+    }
+    wl_array_release(&array);
+    pthread_mutex_unlock(&process_wayland.output_mutex);
+
+    if (found) return TRUE;
+    /* A stream of the whole workspace, or the only output. */
+    if ((logical && count && EqualRect(logical, &all_logical)) || (!logical && count == 1))
+    {
+        *rect = all;
+        return TRUE;
+    }
+    return FALSE;
+}
+
 static void wayland_add_device_gpu(const struct gdi_device_manager *device_manager,
                                    void *param)
 {
@@ -282,26 +342,14 @@ static void wayland_add_device_modes(const struct gdi_device_manager *device_man
  */
 UINT WAYLAND_UpdateDisplayDevices(const struct gdi_device_manager *device_manager, void *param)
 {
-    struct wayland_output *output;
     DWORD state_flags = DISPLAY_DEVICE_ATTACHED_TO_DESKTOP | DISPLAY_DEVICE_PRIMARY_DEVICE;
     struct wl_array output_info_array;
     struct output_info *output_info;
 
     TRACE("\n");
 
-    wl_array_init(&output_info_array);
-
     pthread_mutex_lock(&process_wayland.output_mutex);
-
-    wl_list_for_each(output, &process_wayland.output_list, link)
-    {
-        if (!output->current.current_mode) continue;
-        output_info = wl_array_add(&output_info_array, sizeof(*output_info));
-        if (output_info) output_info->output = &output->current;
-        else ERR("Failed to allocate space for output_info\n");
-    }
-
-    output_info_array_arrange_physical_coords(&output_info_array);
+    get_output_info_array(&output_info_array);
 
     /* Populate GDI devices. */
     wayland_add_device_gpu(device_manager, param);

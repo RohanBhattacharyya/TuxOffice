@@ -35,9 +35,13 @@ char *process_name = NULL;
 
 static const struct user_driver_funcs waylanddrv_funcs =
 {
+    /* No pCreateDC: windows are drawn through window surfaces. win32u calls
+     * pGetImage for reads from the screen (see screencast.c). */
+    .dc_funcs.pGetImage = WAYLAND_GetImage,
     .pClipboardWindowProc = WAYLAND_ClipboardWindowProc,
     .pClipCursor = WAYLAND_ClipCursor,
     .pDesktopWindowProc = WAYLAND_DesktopWindowProc,
+    .pGetCursorPos = WAYLAND_GetCursorPos,
     .pDestroyWindow = WAYLAND_DestroyWindow,
     .pSetIMECompositionRect = WAYLAND_SetIMECompositionRect,
     .pKbdLayerDescriptor = WAYLAND_KbdLayerDescriptor,

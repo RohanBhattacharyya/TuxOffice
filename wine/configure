@@ -690,6 +690,8 @@ GNUTLS_LIBS
 GNUTLS_CFLAGS
 SECRET_LIBS
 SECRET_CFLAGS
+PIPEWIRE_LIBS
+PIPEWIRE_CFLAGS
 DBUS_LIBS
 DBUS_CFLAGS
 INOTIFY_LIBS
@@ -953,6 +955,7 @@ with_opengl
 with_oss
 with_pcap
 with_pcsclite
+with_pipewire
 with_piper
 with_pthread
 with_pulse
@@ -1897,6 +1900,8 @@ INOTIFY_CFLAGS
 INOTIFY_LIBS
 DBUS_CFLAGS
 DBUS_LIBS
+PIPEWIRE_CFLAGS
+PIPEWIRE_LIBS
 SECRET_CFLAGS
 SECRET_LIBS
 GNUTLS_CFLAGS
@@ -2621,6 +2626,7 @@ Optional Packages:
   --without-oss           do not use the OSS sound support
   --without-pcap          do not use the Packet Capture library
   --without-pcsclite      do not use PCSC lite
+  --without-pipewire      do not use PipeWire (Wayland screen capture)
   --without-piper         do not use the Piper TTS library
   --without-pthread       do not use the pthread library
   --without-pulse         do not use PulseAudio sound support
@@ -2774,6 +2780,10 @@ Some influential environment variables:
               Linker flags for libinotify, overriding pkg-config
   DBUS_CFLAGS C compiler flags for dbus-1, overriding pkg-config
   DBUS_LIBS   Linker flags for dbus-1, overriding pkg-config
+  PIPEWIRE_CFLAGS
+              C compiler flags for libpipewire-0.3, overriding pkg-config
+  PIPEWIRE_LIBS
+              Linker flags for libpipewire-0.3, overriding pkg-config
   SECRET_CFLAGS
               C compiler flags for libsecret-1, overriding pkg-config
   SECRET_LIBS Linker flags for libsecret-1, overriding pkg-config
@@ -4480,6 +4490,13 @@ fi
 if test ${with_pcsclite+y}
 then :
   withval=$with_pcsclite;
+fi
+
+
+# Check whether --with-pipewire was given.
+if test ${with_pipewire+y}
+then :
+  withval=$with_pipewire;
 fi
 
 
@@ -16917,6 +16934,123 @@ esac
 fi ;;
 esac
 
+if test "x$with_pipewire" != "xno" -a "x$enable_winewayland_drv" != "xno"
+then
+    rm -f conftest.err
+if ${PIPEWIRE_CFLAGS:+false} :
+then :
+  if test ${PKG_CONFIG+y}
+then :
+  PIPEWIRE_CFLAGS=`$PKG_CONFIG --cflags libpipewire-0.3 2>conftest.err`
+fi
+fi
+
+if ${PIPEWIRE_LIBS:+false} :
+then :
+  if test ${PKG_CONFIG+y}
+then :
+  PIPEWIRE_LIBS=`$PKG_CONFIG --libs libpipewire-0.3 2>/dev/null`
+fi
+fi
+
+
+printf '%s\n' "$as_me:${as_lineno-$LINENO}: libpipewire-0.3 cflags: $PIPEWIRE_CFLAGS" >&5
+printf '%s\n' "$as_me:${as_lineno-$LINENO}: libpipewire-0.3 libs: $PIPEWIRE_LIBS" >&5
+if test -s conftest.err; then
+     printf %s "$as_me:${as_lineno-$LINENO}: libpipewire-0.3 errors: " >&5
+     cat conftest.err >&5
+fi
+rm -f conftest.err
+if test -n "$PIPEWIRE_CFLAGS$PIPEWIRE_LIBS"
+then :
+  ac_save_CPPFLAGS=$CPPFLAGS
+CPPFLAGS="$CPPFLAGS $PIPEWIRE_CFLAGS"
+ac_fn_c_check_header_compile "$LINENO" "pipewire/pipewire.h" "ac_cv_header_pipewire_pipewire_h" "$ac_includes_default"
+if test "x$ac_cv_header_pipewire_pipewire_h" = xyes
+then :
+  { printf '%s\n' "$as_me:${as_lineno-$LINENO}: checking for -lpipewire-0.3" >&5
+printf %s "checking for -lpipewire-0.3... " >&6; }
+if test ${ac_cv_lib_soname_pipewire_0_3+y}
+then :
+  printf %s "(cached) " >&6
+else case e in #(
+  e) ac_check_soname_save_LIBS=$LIBS
+LIBS="-lpipewire-0.3 $PIPEWIRE_LIBS $LIBS"
+  cat confdefs.h - <<_ACEOF >conftest.$ac_ext
+/* end confdefs.h.  */
+
+/* Override any GCC internal prototype to avoid an error.
+   Use char because int might match the return type of a GCC
+   builtin and then its argument prototype would still apply.
+   The 'extern "C"' is for builds by C++ compilers;
+   although this is not generally supported in C code supporting it here
+   has little cost and some practical benefit (sr 110532).  */
+#ifdef __cplusplus
+extern "C"
+#endif
+char pw_init (void);
+int
+main (void)
+{
+return pw_init ();
+  ;
+  return 0;
+}
+_ACEOF
+if ac_fn_c_try_link "$LINENO"
+then :
+  case "$LIBEXT" in
+    dll) ac_cv_lib_soname_pipewire_0_3=`$ac_cv_path_LDD conftest.exe | grep "pipewire-0.3" | sed -e "s/dll.*/dll/"';2,$d'` ;;
+    dylib) ac_cv_lib_soname_pipewire_0_3=`$OTOOL -L conftest$ac_exeext | grep "libpipewire-0.3\\.[0-9A-Za-z.]*dylib" | sed -e "s/^.*\/\(libpipewire-0.3\.[0-9A-Za-z.]*dylib\).*$/\1/"';2,$d'` ;;
+    *) ac_cv_lib_soname_pipewire_0_3=`$READELF -d conftest$ac_exeext | grep "NEEDED.*libpipewire-0.3\\.$LIBEXT" | sed -e "s/^.*\\[\\(libpipewire-0.3\\.$LIBEXT[^	 ]*\\)\\].*$/\1/"';2,$d'`
+       if ${ac_cv_lib_soname_pipewire_0_3:+false} :
+then :
+  ac_cv_lib_soname_pipewire_0_3=`$LDD conftest$ac_exeext | grep "libpipewire-0.3\\.$LIBEXT" | sed -e "s/^.*\(libpipewire-0.3\.$LIBEXT[^	 ]*\).*$/\1/"';2,$d'`
+fi ;;
+  esac
+else case e in #(
+  e) ac_cv_lib_soname_pipewire_0_3= ;;
+esac
+fi
+rm -f core conftest.err conftest.$ac_objext conftest.beam \
+    conftest$ac_exeext conftest.$ac_ext
+  LIBS=$ac_check_soname_save_LIBS ;;
+esac
+fi
+if ${ac_cv_lib_soname_pipewire_0_3:+false} :
+then :
+  { printf '%s\n' "$as_me:${as_lineno-$LINENO}: result: not found" >&5
+printf '%s\n' "not found" >&6; }
+       PIPEWIRE_CFLAGS=""
+else case e in #(
+  e) { printf '%s\n' "$as_me:${as_lineno-$LINENO}: result: $ac_cv_lib_soname_pipewire_0_3" >&5
+printf '%s\n' "$ac_cv_lib_soname_pipewire_0_3" >&6; }
+
+printf '%s\n' "#define SONAME_LIBPIPEWIRE_0_3 \"$ac_cv_lib_soname_pipewire_0_3\"" >>confdefs.h
+
+        ;;
+esac
+fi
+else case e in #(
+  e) PIPEWIRE_CFLAGS="" ;;
+esac
+fi
+
+CPPFLAGS=$ac_save_CPPFLAGS
+fi
+
+fi
+if test "x$ac_cv_lib_soname_pipewire_0_3" = "x" -a "x$enable_winewayland_drv" != "xno"
+then :
+  case "x$with_pipewire" in
+  x)   as_fn_append wine_notices "|libpipewire ${notice_platform}development files not found, no Wayland screen capture." ;;
+  xno) ;;
+  *)   as_fn_error $? "libpipewire ${notice_platform}development files not found, no Wayland screen capture.
+This is an error since --with-pipewire was requested." "$LINENO" 5 ;;
+esac
+
+fi
+
 if test "x$with_secret" != "xno"
 then
     rm -f conftest.err
@@ -25297,6 +25431,8 @@ INOTIFY_CFLAGS = $INOTIFY_CFLAGS
 INOTIFY_LIBS = $INOTIFY_LIBS
 DBUS_CFLAGS = $DBUS_CFLAGS
 DBUS_LIBS = $DBUS_LIBS
+PIPEWIRE_CFLAGS = $PIPEWIRE_CFLAGS
+PIPEWIRE_LIBS = $PIPEWIRE_LIBS
 SECRET_CFLAGS = $SECRET_CFLAGS
 SECRET_LIBS = $SECRET_LIBS
 GNUTLS_CFLAGS = $GNUTLS_CFLAGS

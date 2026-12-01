@@ -1354,6 +1354,26 @@ void WAYLAND_SetCursor(HWND hwnd, HCURSOR hcursor)
 }
 
 /***********************************************************************
+ *           WAYLAND_GetCursorPos
+ *
+ * Wayland reports the pointer only while it is over a surface of this
+ * process. Outside them, a screen capture can still tell where it is, which
+ * a screen recorder whose windows let the pointer through needs.
+ */
+BOOL WAYLAND_GetCursorPos(POINT *pos)
+{
+    struct wayland_pointer *pointer = &process_wayland.pointer;
+    HWND focused;
+
+    pthread_mutex_lock(&pointer->mutex);
+    focused = pointer->focused_hwnd;
+    pthread_mutex_unlock(&pointer->mutex);
+
+    if (!focused) wayland_screencast_cursor_pos(pos);
+    return TRUE;
+}
+
+/***********************************************************************
  *           WAYLAND_SetCursorPos
  */
 BOOL WAYLAND_SetCursorPos(INT x, INT y)

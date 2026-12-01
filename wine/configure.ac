@@ -55,6 +55,7 @@ AC_ARG_WITH(oss,       AS_HELP_STRING([--without-oss],[do not use the OSS sound 
 AC_ARG_WITH(pcap,      AS_HELP_STRING([--without-pcap],[do not use the Packet Capture library]),
             [if test "x$withval" = "xno"; then ac_cv_header_pcap_pcap_h=no; fi])
 AC_ARG_WITH(pcsclite,  AS_HELP_STRING([--without-pcsclite],[do not use PCSC lite]))
+AC_ARG_WITH(pipewire,  AS_HELP_STRING([--without-pipewire],[do not use PipeWire (Wayland screen capture)]))
 AC_ARG_WITH(piper,     AS_HELP_STRING([--without-piper],[do not use the Piper TTS library]))
 AC_ARG_WITH(pthread,   AS_HELP_STRING([--without-pthread],[do not use the pthread library]))
 AC_ARG_WITH(pulse,     AS_HELP_STRING([--without-pulse],[do not use PulseAudio sound support]))
@@ -1507,6 +1508,17 @@ case $host_os in
   *) WINE_NOTICE_WITH(dbus,[test "x$ac_cv_lib_soname_dbus_1" = "x"],
                       [libdbus ${notice_platform}development files not found, no dynamic device support.]) ;;
 esac
+
+dnl **** Check for PipeWire (screen capture in the Wayland driver) ****
+if test "x$with_pipewire" != "xno" -a "x$enable_winewayland_drv" != "xno"
+then
+    WINE_PACKAGE_FLAGS(PIPEWIRE,[libpipewire-0.3],,,,
+        [AC_CHECK_HEADER([pipewire/pipewire.h],
+            [WINE_CHECK_SONAME(pipewire-0.3, pw_init,,[PIPEWIRE_CFLAGS=""],[$PIPEWIRE_LIBS])],
+            [PIPEWIRE_CFLAGS=""])])
+fi
+WINE_NOTICE_WITH(pipewire,[test "x$ac_cv_lib_soname_pipewire_0_3" = "x" -a "x$enable_winewayland_drv" != "xno"],
+                 [libpipewire ${notice_platform}development files not found, no Wayland screen capture.])
 
 dnl **** Check for libsecret ****
 if test "x$with_secret" != "xno"
