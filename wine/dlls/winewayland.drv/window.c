@@ -511,14 +511,14 @@ static HWND get_host_window(HWND hwnd)
     ULONG count = 128, i;
     NTSTATUS status;
     POINT center;
-    RECT rect;
+    RECT rect, popup;
 
     if ((exstyle & (WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW)) != (WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW)) return 0;
     if (NtQueryInformationProcess(GetCurrentProcess(), ProcessBasicInformation, &info, sizeof(info), NULL))
         return 0;
-    if (!NtUserGetWindowRect(hwnd, &rect, NtUserGetDpiForWindow(hwnd))) return 0;
-    center.x = (rect.left + rect.right) / 2;
-    center.y = (rect.top + rect.bottom) / 2;
+    if (!NtUserGetWindowRect(hwnd, &popup, NtUserGetDpiForWindow(hwnd))) return 0;
+    center.x = (popup.left + popup.right) / 2;
+    center.y = (popup.top + popup.bottom) / 2;
 
     for (;;)
     {
@@ -535,8 +535,12 @@ static HWND get_host_window(HWND hwnd)
         if (pid != info.InheritedFromUniqueProcessId) continue;
         if (NtUserGetWindowLongW(list[i], GWL_STYLE) & WS_POPUP && !NtUserGetWindowRelative(list[i], GW_OWNER) &&
             (NtUserGetWindowLongW(list[i], GWL_STYLE) & WS_CAPTION) != WS_CAPTION) continue;
+        /* A popup that covers the whole window is not one of its dropdowns but
+         * an overlay of its own, as the area chooser of PowerPoint's screen
+         * recorder over the whole screen. */
         if (NtUserGetWindowRect(list[i], &rect, NtUserGetDpiForWindow(hwnd)) &&
-            center.x >= rect.left && center.x < rect.right && center.y >= rect.top && center.y < rect.bottom)
+            center.x >= rect.left && center.x < rect.right && center.y >= rect.top && center.y < rect.bottom &&
+            !(popup.left <= rect.left && popup.top <= rect.top && popup.right >= rect.right && popup.bottom >= rect.bottom))
             host = list[i];
     }
     free(list);
@@ -556,6 +560,10 @@ static HWND get_foreign_popup_root(HWND hwnd, DWORD *pid)
     if ((style & (WS_POPUP | WS_CHILD)) != WS_POPUP || (style & WS_CAPTION) == WS_CAPTION) return 0;
     if (!(owner = NtUserGetWindowRelative(hwnd, GW_OWNER)) && !(owner = get_host_window(hwnd))) return 0;
     if (!(owner = NtUserGetAncestor(owner, GA_ROOT))) return 0;
+    /* A minimized or hidden owner has no surface to show it in, as
+     * PowerPoint's frame while its screen recording helper shows the area
+     * selection overlay; the popup then needs a surface of its own. */
+    if ((NtUserGetWindowLongW(owner, GWL_STYLE) & (WS_VISIBLE | WS_MINIMIZE)) != WS_VISIBLE) return 0;
     NtUserGetWindowThread(owner, pid);
     return *pid && *pid != GetCurrentProcessId() ? owner : 0;
 }
