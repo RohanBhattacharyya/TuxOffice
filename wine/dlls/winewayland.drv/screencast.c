@@ -933,8 +933,27 @@ static BOOL capture_allowed(const RECT *rect)
     MONITORINFO info = {.cbSize = sizeof(info)};
 
     if (process_name && !strcmp(process_name, "msosrec.exe")) return TRUE;
-    /* A few pixels are an eyedropper's. */
-    if ((rect->right - rect->left) * (rect->bottom - rect->top) <= 16) return TRUE;
+    /* An eyedropper reads a few pixels under the pointer, over a window of
+     * its own. Office reads one pixel in a corner while exporting a PDF,
+     * which is no pick. Where the pointer is, is known only over our windows. */
+    if ((rect->right - rect->left) * (rect->bottom - rect->top) <= 16)
+    {
+        UINT context;
+        HWND focused;
+        BOOL ret;
+        POINT pt;
+
+        pthread_mutex_lock(&process_wayland.pointer.mutex);
+        focused = process_wayland.pointer.focused_hwnd;
+        pthread_mutex_unlock(&process_wayland.pointer.mutex);
+        if (!focused) return FALSE;
+
+        context = NtUserSetThreadDpiAwarenessContext(NTUSER_DPI_PER_MONITOR_AWARE);
+        ret = NtUserGetCursorPos(&pt) && pt.x >= rect->left - 2 && pt.x < rect->right + 2 &&
+              pt.y >= rect->top - 2 && pt.y < rect->bottom + 2;
+        NtUserSetThreadDpiAwarenessContext(context);
+        return ret;
+    }
     /* A read of a whole monitor, or more, is a screenshot. */
     if (!intersect_rect(&output, rect, &virtual_rect)) return FALSE;
     monitor = NtUserMonitorFromRect(&output, MONITOR_DEFAULTTONEAREST);
@@ -982,8 +1001,12 @@ static void copy_stream(const struct capture_stream *s, const RECT *rect, BYTE *
 static BOOL screencast_read(const RECT *rect, BYTE *dst, UINT stride)
 {
     struct timespec deadline;
-    BOOL covered = FALSE, ret = FALSE, have_frame;
+    BOOL covered = FALSE, ret = FALSE, have_frame, allowed;
     unsigned int i;
+
+    /* Not under capture_mutex: it may ask for the cursor position, which can
+     * come from the capture. Only needed to start one. */
+    allowed = capture_state == CAPTURE_IDLE && capture_allowed(rect);
 
     pthread_mutex_lock(&capture_mutex);
     clock_gettime(CLOCK_MONOTONIC, &capture_last_read);
@@ -995,7 +1018,7 @@ static BOOL screencast_read(const RECT *rect, BYTE *dst, UINT stride)
     {
         BOOL ok;
 
-        if (!capture_allowed(rect)) goto done;
+        if (!allowed) goto done;
         capture_state = CAPTURE_STARTING;
         pthread_mutex_unlock(&capture_mutex);
         ok = start_capture();
