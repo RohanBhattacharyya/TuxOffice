@@ -130,10 +130,27 @@ check_system() {
   fi
   [[ -z $glibc ]] && warn "could not determine the C library version; TuxOffice needs glibc $MIN_GLIBC or newer"
   command -v curl >/dev/null || die "curl is required"
-  if ! ls /usr/share/vulkan/icd.d/*.json /etc/vulkan/icd.d/*.json >/dev/null 2>&1; then
+  if ! have_vulkan_driver; then
     warn "no Vulkan driver found; install your GPU's Vulkan driver (Mesa or NVIDIA) for Office to render"
   fi
   [[ -n ${WAYLAND_DISPLAY:-} ]] || warn "not in a Wayland session; TuxOffice is developed on Wayland (X11 works but is less tested)"
+}
+
+# A Vulkan driver installs a manifest in one of the loader's search folders.
+# (One ls over all the folders failed whenever any of them was missing.)
+have_vulkan_driver() {
+  local dir file
+  local IFS=:
+  for file in ${VK_DRIVER_FILES:-} ${VK_ICD_FILENAMES:-}; do
+    [[ -f $file ]] && return 0
+  done
+  for dir in "${XDG_CONFIG_HOME:-$HOME/.config}" ${XDG_CONFIG_DIRS:-/etc/xdg} /etc \
+             "${XDG_DATA_HOME:-$HOME/.local/share}" ${XDG_DATA_DIRS:-} /usr/local/share /usr/share; do
+    for file in "$dir"/vulkan/icd.d/*.json; do
+      [[ -f $file ]] && return 0
+    done
+  done
+  return 1
 }
 
 resolve_version() {
