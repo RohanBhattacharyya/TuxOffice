@@ -445,6 +445,7 @@ struct desktop_window_target
     HWND render_hwnd;
     UINT width;
     UINT height;
+    D2D1_COLOR_F background; /* what shows where no visual draws, see target_background() */
     BOOL topmost;
     BOOL linked;
     BOOL layer_linked;
@@ -14643,6 +14644,44 @@ found:
     return S_OK;
 }
 
+/* Where no visual draws, Windows shows the window under the target. Drawing
+ * white there instead, a white band showed along the edge of an Office window
+ * being resized, and a white area in one being maximized, until Office laid out
+ * its visuals for the new size. Office paints the windows inside its frame
+ * itself, in its theme, and only its frame's class brush follows that theme
+ * (the windows inside have system brushes, light grey): use the brush of the
+ * top-level window, or of the nearest window that has one. White without any. */
+static BOOL brush_color( HWND hwnd, COLORREF *rgb )
+{
+    ULONG_PTR brush = GetClassLongPtrW( hwnd, GCLP_HBRBACKGROUND );
+    LOGBRUSH logbrush;
+
+    if (!brush) return FALSE;
+    if (brush <= COLOR_MENUBAR + 1) *rgb = GetSysColor( brush - 1 );
+    else if (GetObjectW( (HBRUSH)brush, sizeof(logbrush), &logbrush ) && logbrush.lbStyle == BS_SOLID)
+        *rgb = logbrush.lbColor;
+    else *rgb = RGB( 255, 255, 255 );
+    return TRUE;
+}
+
+static D2D1_COLOR_F target_background( HWND hwnd )
+{
+    D2D1_COLOR_F color = {1.0f, 1.0f, 1.0f, 1.0f};
+    HWND desktop = GetDesktopWindow();
+    COLORREF rgb;
+
+    if (!brush_color( GetAncestor( hwnd, GA_ROOT ), &rgb ))
+    {
+        for (; hwnd && hwnd != desktop; hwnd = GetAncestor( hwnd, GA_PARENT ))
+            if (brush_color( hwnd, &rgb )) break;
+        if (!hwnd || hwnd == desktop) return color;
+    }
+    color.r = GetRValue( rgb ) / 255.0f;
+    color.g = GetGValue( rgb ) / 255.0f;
+    color.b = GetBValue( rgb ) / 255.0f;
+    return color;
+}
+
 static BOOL target_window_shaped( struct desktop_window_target *target )
 {
     HRGN region = CreateRectRgn( 0, 0, 0, 0 );
@@ -14705,7 +14744,6 @@ static HRESULT desktop_window_target_render_locked( struct desktop_window_target
     D2D1_BITMAP_PROPERTIES1 properties = {0};
     D2D1_MATRIX_3X2_F identity = {1.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f};
     DXGI_SWAP_CHAIN_DESC1 desc = {0};
-    D2D1_COLOR_F white = {1.0f, 1.0f, 1.0f, 1.0f};
     IDXGISurface *surface = NULL, *backbuffer = NULL;
     ID3D11Device *d3d_device = NULL;
     IDXGIDevice *dxgi_device = NULL;
@@ -14938,7 +14976,9 @@ static HRESULT desktop_window_target_render_locked( struct desktop_window_target
     ID2D1DeviceContext_BeginDraw( target->render_context );
     if (frame.partial)
         ID2D1DeviceContext_PushAxisAlignedClip( target->render_context, &frame.damage, D2D1_ANTIALIAS_MODE_ALIASED );
-    ID2D1DeviceContext_Clear( target->render_context, &white );
+    /* a window that changed size may have a new brush, as with a new theme */
+    if (redraw || !target->background.a) target->background = target_background( target->hwnd );
+    ID2D1DeviceContext_Clear( target->render_context, &target->background );
     draw = draw_composition_visual( target->render_context, target->root, 0.0f, 0.0f,
             width, height, 1.0f, 0 );
     if (frame.partial) ID2D1DeviceContext_PopAxisAlignedClip( target->render_context );
