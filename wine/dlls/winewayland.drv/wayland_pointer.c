@@ -136,7 +136,7 @@ static HWND get_input_hwnd(HWND hwnd)
 static void pointer_handle_motion_internal(wl_fixed_t sx, wl_fixed_t sy)
 {
     INPUT input = {0};
-    RECT *window_rect;
+    RECT *window_rect, shown;
     HWND hwnd;
     POINT screen;
     struct wayland_surface *surface;
@@ -157,13 +157,14 @@ static void pointer_handle_motion_internal(wl_fixed_t sx, wl_fixed_t sy)
     }
 
     window_rect = &surface->window.rect;
+    wayland_surface_get_shown(surface, &shown);
 
     wayland_surface_coords_to_window(surface,
                                      wl_fixed_to_double(sx),
                                      wl_fixed_to_double(sy),
                                      (int *)&screen.x, (int *)&screen.y);
-    screen.x += window_rect->left;
-    screen.y += window_rect->top;
+    screen.x += window_rect->left + shown.left;
+    screen.y += window_rect->top + shown.top;
     /* Sometimes, due to rounding, we may end up with pointer coordinates
      * slightly outside the target window, so bring them within bounds. */
     if (screen.x >= window_rect->right) screen.x = window_rect->right - 1;
@@ -1067,7 +1068,7 @@ static void wayland_set_cursor(HWND hwnd, HCURSOR hcursor, BOOL use_hcursor)
 static void wayland_surface_calc_confine(struct wayland_surface *surface,
                                          const RECT *clip, RECT *confine)
 {
-    RECT window_clip;
+    RECT window_clip, shown;
 
     TRACE("hwnd=%p clip=%s window=%s\n",
           surface->hwnd, wine_dbgstr_rect(clip),
@@ -1082,9 +1083,10 @@ static void wayland_surface_calc_confine(struct wayland_surface *surface,
         return;
     }
 
+    wayland_surface_get_shown(surface, &shown);
     OffsetRect(&window_clip,
-               -surface->window.rect.left,
-               -surface->window.rect.top);
+               -surface->window.rect.left - shown.left,
+               -surface->window.rect.top - shown.top);
     wayland_surface_coords_from_window(surface,
                                        window_clip.left, window_clip.top,
                                        (int *)&confine->left, (int *)&confine->top);
@@ -1408,6 +1410,7 @@ BOOL WAYLAND_ClipCursor(const RECT *clip, BOOL reset)
     RECT confine_rect;
     POINT cursor_pos;
     int warp_x, warp_y;
+    RECT shown;
 
     TRACE("clip=%s reset=%d\n", wine_dbgstr_rect(clip), reset);
 
@@ -1420,9 +1423,10 @@ BOOL WAYLAND_ClipCursor(const RECT *clip, BOOL reset)
         wl_surface = surface->wl_surface;
         if (clip) wayland_surface_calc_confine(surface, clip, &confine_rect);
         covers_vscreen = wayland_surface_client_covers_vscreen(surface);
+        wayland_surface_get_shown(surface, &shown);
         wayland_surface_coords_from_window(surface,
-                cursor_pos.x - surface->window.rect.left,
-                cursor_pos.y - surface->window.rect.top,
+                cursor_pos.x - surface->window.rect.left - shown.left,
+                cursor_pos.y - surface->window.rect.top - shown.top,
                 &warp_x, &warp_y);
     }
     wayland_win_data_release(data);

@@ -985,6 +985,7 @@ static void dnd_update_position(wl_fixed_t x, wl_fixed_t y)
 {
     struct wayland_win_data *data;
     POINT point;
+    RECT shown;
     DWORD effect;
 
     if (!(data = wayland_win_data_get(dnd_hwnd))) return;
@@ -995,8 +996,9 @@ static void dnd_update_position(wl_fixed_t x, wl_fixed_t y)
     }
     wayland_surface_coords_to_window(data->wayland_surface, wl_fixed_to_double(x), wl_fixed_to_double(y),
                                      (int *)&point.x, (int *)&point.y);
-    point.x += data->wayland_surface->window.rect.left;
-    point.y += data->wayland_surface->window.rect.top;
+    wayland_surface_get_shown(data->wayland_surface, &shown);
+    point.x += data->wayland_surface->window.rect.left + shown.left;
+    point.y += data->wayland_surface->window.rect.top + shown.top;
     wayland_win_data_release(data);
 
     effect = NtUserMessageCall(dnd_hwnd, WINE_DRAG_DROP_DRAG, MAKELONG(max(point.x, 0), max(point.y, 0)),

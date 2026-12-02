@@ -229,6 +229,7 @@ BOOL WAYLAND_SetIMECompositionRect(HWND hwnd, RECT rect)
     struct wayland_win_data *data;
     struct wayland_surface *surface;
     int cursor_x, cursor_y, cursor_width, cursor_height;
+    RECT shown;
     TRACE("hwnd %p, rect %s.\n", hwnd, wine_dbgstr_rect(&rect));
 
     pthread_mutex_lock(&text_input->mutex);
@@ -245,9 +246,10 @@ BOOL WAYLAND_SetIMECompositionRect(HWND hwnd, RECT rect)
         goto err;
     }
 
+    wayland_surface_get_shown(surface, &shown);
     wayland_surface_coords_from_window(surface,
-            rect.left - surface->window.rect.left,
-            rect.top - surface->window.rect.top,
+            rect.left - surface->window.rect.left - shown.left,
+            rect.top - surface->window.rect.top - shown.top,
             &cursor_x, &cursor_y);
     wayland_surface_coords_from_window(surface,
             rect.right - rect.left,

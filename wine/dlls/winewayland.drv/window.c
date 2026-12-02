@@ -158,6 +158,20 @@ void wayland_win_data_release(struct wayland_win_data *data)
     pthread_mutex_unlock(&win_data_mutex);
 }
 
+/* The frame that Windows places outside the monitor when it maximizes a
+ * window, as in get_min_max_info(). */
+static SIZE wayland_maximized_frame(HWND hwnd, DWORD style)
+{
+    RECT frame = {0};
+    SIZE size;
+
+    NtUserAdjustWindowRect(&frame, (style & WS_CAPTION) == WS_CAPTION ? style & ~WS_BORDER : style,
+                           FALSE, NtUserGetWindowLongW(hwnd, GWL_EXSTYLE), NtUserGetSystemDpiForProcess(NULL));
+    size.cx = max(0, (int)-frame.left);
+    size.cy = max(0, (int)-frame.top);
+    return size;
+}
+
 static void wayland_win_data_get_config(struct wayland_win_data *data,
                                         struct wayland_window_config *conf)
 {
@@ -217,6 +231,9 @@ static void wayland_win_data_get_config(struct wayland_win_data *data,
     }
 
     conf->state = window_state;
+    conf->max_frame.cx = conf->max_frame.cy = 0;
+    if (window_state == WAYLAND_SURFACE_CONFIG_STATE_MAXIMIZED && !(style & WS_CHILD))
+        conf->max_frame = wayland_maximized_frame(data->hwnd, style);
     conf->scale = NtUserGetSystemDpiForProcess(0) / 96.0;
     conf->visible = (style & WS_VISIBLE) == WS_VISIBLE;
     conf->managed = data->managed;
@@ -1056,6 +1073,21 @@ static void wayland_configure_window(HWND hwnd)
         flags |= SWP_NOSIZE;
     }
 
+    /* A window Win32 maximized reaches past the monitor by its frame, as on
+     * Windows, and the surface does not show that frame: keep the window
+     * when the rest has the configured size. */
+    if ((state & WAYLAND_SURFACE_CONFIG_STATE_MAXIMIZED) &&
+        !(state & WAYLAND_SURFACE_CONFIG_STATE_FULLSCREEN) &&
+        (surface->window.state & WAYLAND_SURFACE_CONFIG_STATE_MAXIMIZED))
+    {
+        RECT shown;
+
+        wayland_surface_get_shown(surface, &shown);
+        if (wayland_surface_size_from_window(surface, shown.right - shown.left) == width &&
+            wayland_surface_size_from_window(surface, shown.bottom - shown.top) == height)
+            flags |= SWP_NOSIZE;
+    }
+
     wayland_surface_coords_to_window(surface, width, height,
                                      &window_width, &window_height);
 
@@ -1105,6 +1137,12 @@ static void wayland_configure_window(HWND hwnd)
                        mi.rcWork.left + (mi.rcWork.right - mi.rcWork.left - window_width) / 2 - rect.left,
                        mi.rcWork.top + (mi.rcWork.bottom - mi.rcWork.top - window_height) / 2 - rect.top);
             flags &= ~SWP_NOMOVE;
+        }
+        /* and, as Windows maximizes, with its frame outside the monitor */
+        if (!(style & WS_MINIMIZE) && !(state & WAYLAND_SURFACE_CONFIG_STATE_FULLSCREEN))
+        {
+            SIZE frame = wayland_maximized_frame(hwnd, style);
+            InflateRect(&rect, frame.cx, frame.cy);
         }
     }
 
@@ -1436,7 +1474,8 @@ BOOL set_window_surface_contents(HWND hwnd, struct wayland_shm_buffer *shm_buffe
     }
     else if (wayland_surface)
     {
-        if (wayland_surface_reconfigure(wayland_surface))
+        if (wayland_surface_reconfigure(wayland_surface) &&
+            wayland_surface_buffer_fits(wayland_surface, shm_buffer))
         {
             wayland_update_overlays(data, shm_buffer, damage_region);
             wayland_surface_attach_shm(wayland_surface, shm_buffer, damage_region);

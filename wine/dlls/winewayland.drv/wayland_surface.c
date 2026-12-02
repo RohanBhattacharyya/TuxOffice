@@ -374,6 +374,8 @@ void wayland_forget_foreign_child(HWND hwnd)
         NtUserRemoveProp(root, xdg_foreign_child_prop);
 }
 
+static void wayland_surface_update_shown(struct wayland_surface *surface);
+
 /* An application that maximizes or restores its window itself, as Office does
  * with its caption buttons, changes the window first and only then asks the
  * compositor. Until the compositor agrees, the surface keeps its old size and
@@ -399,12 +401,13 @@ static BOOL wayland_surface_apply_made_state(struct wayland_win_data *data)
     if ((conf->state & mask) == (surface->current.state & mask)) return FALSE;
     if (conf->state & WAYLAND_SURFACE_CONFIG_STATE_FULLSCREEN) return FALSE;
 
-    width = wayland_surface_size_from_window(surface, surface->window.rect.right - surface->window.rect.left);
-    height = wayland_surface_size_from_window(surface, surface->window.rect.bottom - surface->window.rect.top);
+    /* a window Win32 maximized reaches past the monitor by its frame,
+     * which the surface does not show */
+    wayland_surface_update_shown(surface);
+    width = wayland_surface_size_from_window(surface, surface->shown.right - surface->shown.left);
+    height = wayland_surface_size_from_window(surface, surface->shown.bottom - surface->shown.top);
     if (!wayland_surface_config_is_compatible(conf, width, height, surface->window.state)) return FALSE;
-    /* A window Win32 maximized reaches past the monitor by its frame, which
-     * the window geometry leaves out; the window thread still gives it the
-     * configured size, so leave the configure to it as well. */
+    /* otherwise the window thread gives it the configured size */
     exact = !(conf->state & WAYLAND_SURFACE_CONFIG_STATE_MAXIMIZED) ||
             (width == conf->width && height == conf->height);
 
@@ -415,8 +418,8 @@ static BOOL wayland_surface_apply_made_state(struct wayland_win_data *data)
     if (exact) memset(conf, 0, sizeof(*conf));
     /* without contents for the new size, the next flush commits */
     if (wayland_surface_reconfigure(surface) && (contents = data->window_contents) &&
-        contents->width >= wayland_surface_device_size(surface, surface->window.rect.right - surface->window.rect.left) &&
-        contents->height >= wayland_surface_device_size(surface, surface->window.rect.bottom - surface->window.rect.top))
+        contents->width >= surface->shown.left + wayland_surface_device_size(surface, surface->shown.right - surface->shown.left) &&
+        contents->height >= surface->shown.top + wayland_surface_device_size(surface, surface->shown.bottom - surface->shown.top))
     {
         wayland_update_overlays(data, contents, NULL);
         wayland_surface_attach_shm(surface, contents, NULL);
@@ -883,6 +886,7 @@ void wayland_surface_attach_shm(struct wayland_surface *surface,
 {
     RGNDATA *surface_damage;
     int win_width, win_height;
+    RECT shown;
 
     TRACE("surface=%p shm_buffer=%p (%dx%d)\n",
           surface, shm_buffer, shm_buffer->width, shm_buffer->height);
@@ -911,20 +915,22 @@ void wayland_surface_attach_shm(struct wayland_surface *surface,
         free(surface_damage);
     }
 
-    win_width = surface->window.rect.right - surface->window.rect.left;
-    win_height = surface->window.rect.bottom - surface->window.rect.top;
+    wayland_surface_get_shown(surface, &shown);
     /* Show the window's pixels one to one, see wayland_surface_size_from_window(). */
-    win_width = wayland_surface_device_size(surface, win_width);
-    win_height = wayland_surface_device_size(surface, win_height);
+    win_width = wayland_surface_device_size(surface, shown.right - shown.left);
+    win_height = wayland_surface_device_size(surface, shown.bottom - shown.top);
 
     /* It is an error to specify a wp_viewporter source rectangle that
      * is partially or completely outside of the wl_buffe.
      * 0 is also an invalid width / height value so use 1x1 instead.
      */
-    win_width = max(1, min(win_width, shm_buffer->width));
-    win_height = max(1, min(win_height, shm_buffer->height));
+    shown.left = max(0, min(shown.left, shm_buffer->width - 1));
+    shown.top = max(0, min(shown.top, shm_buffer->height - 1));
+    win_width = max(1, min(win_width, shm_buffer->width - shown.left));
+    win_height = max(1, min(win_height, shm_buffer->height - shown.top));
 
-    wp_viewport_set_source(surface->wp_viewport, 0, 0,
+    wp_viewport_set_source(surface->wp_viewport,
+                           wl_fixed_from_int(shown.left), wl_fixed_from_int(shown.top),
                            wl_fixed_from_int(win_width),
                            wl_fixed_from_int(win_height));
 
@@ -987,6 +993,68 @@ static void wayland_surface_get_rect_in_monitor(struct wayland_surface *surface,
 
     intersect_rect(rect, &mi.rcMonitor, &surface->window.rect);
     OffsetRect(rect, -surface->window.rect.left, -surface->window.rect.top);
+}
+
+/* Windows places a maximized window's frame outside the monitor, and an
+ * application that draws its own frame, as Office does, insets its client
+ * area by it. The compositor shows the whole surface, so show the window
+ * without that frame: it showed as a grey line and band along every edge of
+ * the screen, and would on a neighbouring monitor. Cropping the buffer keeps
+ * its pixels one to one, which a window geometry offset of a fractional
+ * surface size would not. */
+static void wayland_surface_update_shown(struct wayland_surface *surface)
+{
+    struct wayland_window_config *window = &surface->window;
+    int width = window->rect.right - window->rect.left, height = window->rect.bottom - window->rect.top;
+    RECT client = window->client_rect;
+
+    SetRect(&surface->shown, 0, 0, width, height);
+    if (surface->role != WAYLAND_SURFACE_ROLE_TOPLEVEL ||
+        (window->state & (WAYLAND_SURFACE_CONFIG_STATE_MAXIMIZED |
+                          WAYLAND_SURFACE_CONFIG_STATE_FULLSCREEN)) != WAYLAND_SURFACE_CONFIG_STATE_MAXIMIZED)
+        return;
+    /* Where the monitor is, only the compositor knows (Wine does not know of
+     * the desktop's panels, for one), so leave out the frame Windows puts
+     * outside it, but never more than the non-client area on that side. */
+    OffsetRect(&client, -window->rect.left, -window->rect.top);
+    surface->shown.left = max(0, min((int)window->max_frame.cx, (int)client.left));
+    surface->shown.top = max(0, min((int)window->max_frame.cy, (int)client.top));
+    surface->shown.right = width - max(0, min((int)window->max_frame.cx, width - (int)client.right));
+    surface->shown.bottom = height - max(0, min((int)window->max_frame.cy, height - (int)client.bottom));
+    if (IsRectEmpty(&surface->shown)) SetRect(&surface->shown, 0, 0, width, height);
+}
+
+/**********************************************************************
+ *          wayland_surface_buffer_fits
+ *
+ * Whether a buffer has the part of the window the surface shows. When a
+ * maximized window is restored, the window surface flushes its new, smaller
+ * buffer before the window's new rectangle reaches the surface: showing it
+ * with the maximized crop stretched the restored window over the screen for
+ * a frame. That buffer waits for the new rectangle.
+ */
+BOOL wayland_surface_buffer_fits(struct wayland_surface *surface, struct wayland_shm_buffer *buffer)
+{
+    int width = surface->window.rect.right - surface->window.rect.left;
+    int height = surface->window.rect.bottom - surface->window.rect.top;
+    RECT shown;
+
+    wayland_surface_get_shown(surface, &shown);
+    if (!shown.left && !shown.top && shown.right == width && shown.bottom == height) return TRUE;
+    return buffer->width >= shown.left + wayland_surface_device_size(surface, shown.right - shown.left) &&
+           buffer->height >= shown.top + wayland_surface_device_size(surface, shown.bottom - shown.top);
+}
+
+/**********************************************************************
+ *          wayland_surface_get_shown
+ *
+ * The part of the window the surface shows, in window coordinates.
+ */
+void wayland_surface_get_shown(struct wayland_surface *surface, RECT *rect)
+{
+    if (!IsRectEmpty(&surface->shown)) *rect = surface->shown;
+    else SetRect(rect, 0, 0, surface->window.rect.right - surface->window.rect.left,
+                 surface->window.rect.bottom - surface->window.rect.top);
 }
 
 /**********************************************************************
@@ -1104,10 +1172,9 @@ static BOOL wayland_surface_reconfigure_client(struct wayland_surface *surface,
     struct wayland_window_config *window = &surface->window;
     int client_x, client_y, x, y;
     int client_width, client_height, width, height;
-    int window_width = window->rect.right - window->rect.left;
-    int window_height = window->rect.bottom - window->rect.top;
     int visible_left, visible_top, visible_right, visible_bottom;
     int src_x = 0, src_y = 0, src_width = 0, src_height = 0;
+    RECT shown;
     UINT buffer_width = client->present_width, buffer_height = client->present_height;
     BOOL crop, moved = FALSE;
 
@@ -1125,10 +1192,11 @@ static BOOL wayland_surface_reconfigure_client(struct wayland_surface *surface,
      * area, to which Windows clips children: Office's document view reaches
      * past the frame on the right and at the bottom, and covered the
      * one-pixel border Office draws around its window there. */
-    visible_left = max(client_x, 0);
-    visible_top = max(client_y, 0);
-    visible_right = min(client_x + client_width, window_width);
-    visible_bottom = min(client_y + client_height, window_height);
+    wayland_surface_get_shown(surface, &shown);
+    visible_left = max(client_x, (int)shown.left);
+    visible_top = max(client_y, (int)shown.top);
+    visible_right = min(client_x + client_width, (int)shown.right);
+    visible_bottom = min(client_y + client_height, (int)shown.bottom);
     if (!IsRectEmpty(&window->client_rect))
     {
         visible_left = max(visible_left, (int)(window->client_rect.left - window->rect.left));
@@ -1151,8 +1219,8 @@ static BOOL wayland_surface_reconfigure_client(struct wayland_surface *surface,
     {
         /* Entirely outside: a subsurface can't be hidden without taking the
          * buffer away from Vulkan, show a single pixel inside the window. */
-        visible_left = max(0, min(client_x, window_width - 1));
-        visible_top = max(0, min(client_y, window_height - 1));
+        visible_left = max((int)shown.left, min(client_x, (int)shown.right - 1));
+        visible_top = max((int)shown.top, min(client_y, (int)shown.bottom - 1));
         visible_right = visible_left + 1;
         visible_bottom = visible_top + 1;
         if (buffer_width && buffer_height) src_width = src_height = 1;
@@ -1180,10 +1248,10 @@ static BOOL wayland_surface_reconfigure_client(struct wayland_surface *surface,
      * below Office's ribbon). Pick the position that lands on the device pixel
      * of the near edge and the size that reaches the far one, and where none
      * does (one in five at 125%), the next one outwards. */
-    x = surface_edge_from_window(surface, visible_left);
-    y = surface_edge_from_window(surface, visible_top);
-    width = surface_extent_from_window(surface, x, visible_right);
-    height = surface_extent_from_window(surface, y, visible_bottom);
+    x = surface_edge_from_window(surface, visible_left - shown.left);
+    y = surface_edge_from_window(surface, visible_top - shown.top);
+    width = surface_extent_from_window(surface, x, visible_right - shown.left);
+    height = surface_extent_from_window(surface, y, visible_bottom - shown.top);
 
     TRACE("hwnd=%p subsurface=%d,%d+%dx%d\n", surface->hwnd, x, y, width, height);
     TRACE_(uistack)("GPU hwnd %p in %p at %d,%d size %dx%d (window %s)%s\n", client->client.hwnd,
@@ -1311,8 +1379,11 @@ static void wayland_surface_reconfigure_subsurface(struct wayland_surface *surfa
         (toplevel_data = wayland_win_data_get_nolock(surface->toplevel_hwnd)) &&
         (toplevel_surface = toplevel_data->wayland_surface))
     {
-        local_x = surface->window.rect.left - toplevel_surface->window.rect.left;
-        local_y = surface->window.rect.top - toplevel_surface->window.rect.top;
+        RECT shown;
+
+        wayland_surface_get_shown(toplevel_surface, &shown);
+        local_x = surface->window.rect.left - toplevel_surface->window.rect.left - shown.left;
+        local_y = surface->window.rect.top - toplevel_surface->window.rect.top - shown.top;
 
         wayland_surface_coords_from_window(surface, local_x, local_y, &x, &y);
 
@@ -1338,8 +1409,9 @@ BOOL wayland_surface_reconfigure(struct wayland_surface *surface)
     struct wayland_window_config *window = &surface->window;
     int win_width, win_height, width, height;
 
-    win_width = surface->window.rect.right - surface->window.rect.left;
-    win_height = surface->window.rect.bottom - surface->window.rect.top;
+    wayland_surface_update_shown(surface);
+    win_width = surface->shown.right - surface->shown.left;
+    win_height = surface->shown.bottom - surface->shown.top;
 
     width = wayland_surface_size_from_window(surface, win_width);
     height = wayland_surface_size_from_window(surface, win_height);
@@ -1954,6 +2026,7 @@ static void wayland_overlay_set_rect(struct wayland_overlay *overlay, struct way
                                      const RECT *rect)
 {
     int x, y, width, height;
+    RECT shown;
 
     if (memcmp(&overlay->rect, rect, sizeof(*rect)))
     {
@@ -1962,10 +2035,11 @@ static void wayland_overlay_set_rect(struct wayland_overlay *overlay, struct way
     }
 
     /* placed like the client surfaces it covers */
-    x = surface_edge_from_window(surface, rect->left);
-    y = surface_edge_from_window(surface, rect->top);
-    width = surface_extent_from_window(surface, x, rect->right);
-    height = surface_extent_from_window(surface, y, rect->bottom);
+    wayland_surface_get_shown(surface, &shown);
+    x = surface_edge_from_window(surface, rect->left - shown.left);
+    y = surface_edge_from_window(surface, rect->top - shown.top);
+    width = surface_extent_from_window(surface, x, rect->right - shown.left);
+    height = surface_extent_from_window(surface, y, rect->bottom - shown.top);
 
     TRACE("hwnd=%p rect=%s subsurface=%d,%d+%dx%d\n", overlay->hwnd, wine_dbgstr_rect(rect),
           x, y, width, height);
@@ -2173,7 +2247,7 @@ void wayland_foreign_popup_update(HWND toplevel, HWND popup_hwnd, HANDLE section
     UINT dpi = NtUserGetWinMonitorDpi(toplevel, MDT_RAW_DPI);
     struct wayland_foreign_popup *popup;
     struct wayland_win_data *data;
-    RECT screen, toplevel_rect, rect;
+    RECT screen, toplevel_rect, rect, shown;
     BOOL visible, moved = FALSE;
     SIZE_T view_size = 0;
     int x, y, width, height;
@@ -2232,7 +2306,9 @@ void wayland_foreign_popup_update(HWND toplevel, HWND popup_hwnd, HANDLE section
     {
         moved = TRUE;
         popup->rect = rect;
-        wayland_surface_coords_from_window(data->wayland_surface, rect.left, rect.top, &x, &y);
+        wayland_surface_get_shown(data->wayland_surface, &shown);
+        wayland_surface_coords_from_window(data->wayland_surface, rect.left - shown.left, rect.top - shown.top,
+                                           &x, &y);
         wayland_surface_coords_from_window(data->wayland_surface, rect.right - rect.left, rect.bottom - rect.top,
                                            &width, &height);
         wl_subsurface_set_position(popup->wl_subsurface, x, y);
@@ -2612,13 +2688,15 @@ void wayland_surface_ensure_contents(struct wayland_surface *surface)
     HRGN damage;
     int width, height;
     BOOL needs_contents;
+    RECT shown;
 
     /* Compare in the device pixels wayland_surface_attach_shm() records: for a
      * window size with no exact scale they are fewer than the window pixels,
      * and comparing window pixels replaced real contents with a transparent
      * buffer on every client surface present. */
-    width = wayland_surface_device_size(surface, surface->window.rect.right - surface->window.rect.left);
-    height = wayland_surface_device_size(surface, surface->window.rect.bottom - surface->window.rect.top);
+    wayland_surface_get_shown(surface, &shown);
+    width = wayland_surface_device_size(surface, shown.right - shown.left);
+    height = wayland_surface_device_size(surface, shown.bottom - shown.top);
     needs_contents = surface->window.visible &&
                      (surface->content_width != width ||
                       surface->content_height != height);
@@ -2629,7 +2707,7 @@ void wayland_surface_ensure_contents(struct wayland_surface *surface)
     if (!needs_contents) return;
 
     /* Create a transparent dummy buffer. */
-    dummy_shm_buffer = wayland_shm_buffer_create(width, height, WL_SHM_FORMAT_ARGB8888);
+    dummy_shm_buffer = wayland_shm_buffer_create(shown.left + width, shown.top + height, WL_SHM_FORMAT_ARGB8888);
     if (!dummy_shm_buffer)
     {
         ERR("Failed to create dummy buffer\n");
@@ -2638,7 +2716,7 @@ void wayland_surface_ensure_contents(struct wayland_surface *surface)
     wl_buffer_add_listener(dummy_shm_buffer->wl_buffer, &dummy_buffer_listener,
                            dummy_shm_buffer);
 
-    if (!(damage = NtGdiCreateRectRgn(0, 0, width, height)))
+    if (!(damage = NtGdiCreateRectRgn(0, 0, shown.left + width, shown.top + height)))
         WARN("Failed to create damage region for dummy buffer\n");
 
     if (wayland_surface_reconfigure(surface))

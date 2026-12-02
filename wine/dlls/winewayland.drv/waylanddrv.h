@@ -254,6 +254,8 @@ struct wayland_window_config
     BOOL managed;
     /* The window is minimized; rect and state keep what it had before. */
     BOOL minimized;
+    /* the frame Windows puts outside the monitor when the window is maximized */
+    SIZE max_frame;
 };
 
 struct wayland_client_surface
@@ -327,6 +329,10 @@ struct wayland_surface
 
     struct wayland_surface_config pending, requested, processing, current;
     uint32_t acked_serial; /* the last configure acknowledged, never acknowledged twice */
+    /* The part of the window the surface shows, in window coordinates: all
+     * of it, except for a maximized window, whose frame lies outside the
+     * monitor as on Windows. Surface coordinates start at its top left. */
+    RECT shown;
     BOOL resizing;
     struct wayland_window_config window;
     int content_width, content_height;
@@ -374,6 +380,8 @@ void wayland_surface_coords_from_window(struct wayland_surface *surface,
                                         int window_x, int window_y,
                                         int *surface_x, int *surface_y);
 int wayland_surface_size_from_window(struct wayland_surface *surface, int window);
+void wayland_surface_get_shown(struct wayland_surface *surface, RECT *rect);
+BOOL wayland_surface_buffer_fits(struct wayland_surface *surface, struct wayland_shm_buffer *buffer);
 int wayland_surface_device_size(struct wayland_surface *surface, int window);
 void wayland_surface_coords_to_window(struct wayland_surface *surface,
                                       double surface_x, double surface_y,
