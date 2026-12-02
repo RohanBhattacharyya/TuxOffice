@@ -2259,7 +2259,7 @@ static BOOL window_clip_client_surfaces( HWND hwnd )
     return ret;
 }
 
-static void init_fullscreen_surface( struct window_surface *surface, HWND hwnd, DWORD style, const RECT *rect );
+static void init_new_surface( struct window_surface *surface, HWND hwnd, DWORD style, const RECT *rect );
 
 static struct window_surface *get_window_surface( HWND hwnd, UINT swp_flags, BOOL create_layered,
                                                   struct window_rects *rects, RECT *surface_rect )
@@ -2318,11 +2318,18 @@ static struct window_surface *get_window_surface( HWND hwnd, UINT swp_flags, BOO
     }
     else if (needs_surface)
     {
-        struct window_surface *previous = new_surface;
+        struct window_surface *previous = new_surface, *driver, *previous_driver;
 
+        previous_driver = get_driver_window_surface( previous, raw_dpi );
         create_window_surface( hwnd, create_layered, surface_rect, raw_dpi, &new_surface );
-        if (new_surface && new_surface != previous && new_surface != &dummy_surface && !create_layered)
-            init_fullscreen_surface( new_surface, hwnd, style, &rects->window );
+        if (new_surface && new_surface != &dummy_surface && !create_layered)
+        {
+            /* a scaled surface is kept and given a new surface of the driver */
+            if (new_surface != previous) init_new_surface( new_surface, hwnd, style, &rects->window );
+            driver = get_driver_window_surface( new_surface, raw_dpi );
+            if (driver && driver != new_surface && driver != previous_driver && driver != &dummy_surface)
+                init_new_surface( driver, hwnd, style, &rects->window );
+        }
     }
     else if (new_surface && new_surface != &dummy_surface)
     {
@@ -2369,22 +2376,30 @@ static BOOL is_fullscreen( const MONITORINFO *info, const RECT *rect )
            rect->top <= info->rcMonitor.top && rect->bottom >= info->rcMonitor.bottom;
 }
 
-/* A full screen popup draws itself after a moment, as with a slide show. White in the
- * meantime flashes across the screen: start with the colour it will erase to. */
-static void init_fullscreen_surface( struct window_surface *surface, HWND hwnd, DWORD style, const RECT *rect )
+/* A new window surface is white until the window paints it. A full screen popup draws
+ * itself after a moment, as with a slide show, and the white flashed across the screen.
+ * Office draws its frames with the GPU, in child windows, and never paints the surface:
+ * the white showed wherever they had not caught up yet, along the edge of a window being
+ * resized and around one being maximized. Start a top-level window in the colour it
+ * erases to, its class brush (Office's follows its theme), and a full screen popup with
+ * no solid brush in black. */
+static void init_new_surface( struct window_surface *surface, HWND hwnd, DWORD style, const RECT *rect )
 {
     MONITORINFO info = monitor_info_from_rect( *rect, get_thread_dpi() );
     HBRUSH brush = (HBRUSH)get_class_long_ptr( hwnd, GCLP_HBRBACKGROUND, FALSE );
+    BOOL fullscreen = (style & WS_POPUP) && (style & WS_CAPTION) != WS_CAPTION && is_fullscreen( &info, rect );
     COLORREF color = RGB( 0, 0, 0 );
     LOGBRUSH logbrush;
 
-    if (!(style & WS_POPUP) || (style & WS_CAPTION) == WS_CAPTION || !is_fullscreen( &info, rect )) return;
+    if (style & WS_CHILD) return;
     if ((ULONG_PTR)brush > COLOR_MENUBAR + 1)
     {
         if (NtGdiExtGetObjectW( brush, sizeof(logbrush), &logbrush ) && logbrush.lbStyle == BS_SOLID)
             color = logbrush.lbColor;
+        else if (!fullscreen) return;
     }
     else if (brush) color = get_sys_color( (ULONG_PTR)brush - 1 );
+    else if (!fullscreen) return;
 
     TRACE( "hwnd %p brush %p colour %06x\n", hwnd, brush, (int)color );
     window_surface_fill( surface, color );
