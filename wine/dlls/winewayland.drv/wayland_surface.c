@@ -1121,11 +1121,21 @@ static BOOL wayland_surface_reconfigure_client(struct wayland_surface *surface,
     /* Windows clips child windows to their parent; Wayland subsurfaces are
      * not clipped. Office grows its document view before moving it when the
      * ribbon collapses, so the view would cover the desktop below the window
-     * for several frames. Show only the part inside the window. */
+     * for several frames. Show only the part inside the window's client
+     * area, to which Windows clips children: Office's document view reaches
+     * past the frame on the right and at the bottom, and covered the
+     * one-pixel border Office draws around its window there. */
     visible_left = max(client_x, 0);
     visible_top = max(client_y, 0);
     visible_right = min(client_x + client_width, window_width);
     visible_bottom = min(client_y + client_height, window_height);
+    if (!IsRectEmpty(&window->client_rect))
+    {
+        visible_left = max(visible_left, (int)(window->client_rect.left - window->rect.left));
+        visible_top = max(visible_top, (int)(window->client_rect.top - window->rect.top));
+        visible_right = min(visible_right, (int)(window->client_rect.right - window->rect.left));
+        visible_bottom = min(visible_bottom, (int)(window->client_rect.bottom - window->rect.top));
+    }
     /* Children are clipped to the toplevel's window region as well. */
     if (window->region_clipped)
     {
