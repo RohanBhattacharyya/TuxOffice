@@ -1321,6 +1321,7 @@ LRESULT WAYLAND_SysCommand(HWND hwnd, WPARAM wparam, LPARAM lparam, const POINT 
     LRESULT ret = -1;
     WPARAM command = wparam & 0xfff0;
     uint32_t button_serial;
+    HWND focused;
     struct wl_seat *wl_seat;
     struct wayland_surface *surface;
     struct wayland_win_data *data;
@@ -1329,11 +1330,24 @@ LRESULT WAYLAND_SysCommand(HWND hwnd, WPARAM wparam, LPARAM lparam, const POINT 
           (long)command, hwnd, (long)wparam, lparam);
 
     pthread_mutex_lock(&process_wayland.pointer.mutex);
-    if (process_wayland.pointer.focused_hwnd == hwnd)
-        button_serial = process_wayland.pointer.button_serial;
-    else
-        button_serial = 0;
+    focused = process_wayland.pointer.focused_hwnd;
+    button_serial = process_wayland.pointer.button_serial;
     pthread_mutex_unlock(&process_wayland.pointer.mutex);
+
+    /* Office resizes its frame from the shadow strips around it, which are
+     * subsurfaces of the frame: the press on them starts the resize too. */
+    if (focused != hwnd)
+    {
+        HWND host = 0;
+
+        if ((data = wayland_win_data_get(focused)))
+        {
+            if (data->wayland_surface && data->wayland_surface->role == WAYLAND_SURFACE_ROLE_SUBSURFACE)
+                host = data->wayland_surface->toplevel_hwnd;
+            wayland_win_data_release(data);
+        }
+        if (host != hwnd) button_serial = 0;
+    }
 
     if (command == SC_MOVE || command == SC_SIZE)
     {
