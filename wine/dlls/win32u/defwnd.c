@@ -2011,6 +2011,22 @@ static void nc_paint( HWND hwnd, HRGN clip )
 
     NtGdiSelectPen( hdc, get_sys_color_pen( COLOR_WINDOWFRAME ));
 
+    /* The MDI client sizes a maximized child so that its frame, caption and edges
+     * lie outside its own client area, which never shows them. While the MDI client
+     * has grown and the child is still to follow, they were drawn inside it, and
+     * their light edges stayed there: a white line along the old edge of
+     * PowerPoint's document area at every step of a resize, under Office's GPU
+     * drawing. Draw only what is inside them, the scroll bars. */
+    if ((ex_style & WS_EX_MDICHILD) && (style & WS_MAXIMIZE) && (style & WS_CHILD))
+    {
+        get_client_rect_rel( hwnd, COORDS_WINDOW, &rect, get_thread_dpi() );
+        if ((style & WS_VSCROLL) && (ex_style & WS_EX_LEFTSCROLLBAR)) rect.left -= get_system_metrics( SM_CXVSCROLL );
+        else if (style & WS_VSCROLL) rect.right += get_system_metrics( SM_CXVSCROLL );
+        if (style & WS_HSCROLL) rect.bottom += get_system_metrics( SM_CYHSCROLL );
+        style &= ~(WS_CAPTION | WS_THICKFRAME | WS_BORDER | WS_DLGFRAME);
+        ex_style &= ~(WS_EX_DLGMODALFRAME | WS_EX_WINDOWEDGE | WS_EX_STATICEDGE | WS_EX_CLIENTEDGE);
+    }
+
     if (has_static_outer_frame( ex_style ))
         draw_rect_edge( hdc, &rect, BDR_SUNKENOUTER, BF_RECT | BF_ADJUST, 1 );
     else if (has_big_frame( style, ex_style ) && (style & WS_CAPTION) == WS_CAPTION &&
