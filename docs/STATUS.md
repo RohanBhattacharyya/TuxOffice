@@ -28,6 +28,28 @@ crash in `PrefetchAxis::Add`, and cross-app stress testing is in progress.
 
 ## Changes in this session
 
+- **Office's frame at every window size** (the 1-pixel frame still went
+  missing on the right or at the bottom at some sizes). At 125%, a GPU
+  child's size can't leave 2 device pixels over a multiple of 5, so at one
+  width or height in five the child covered a pixel more: the frame. Word's
+  right edge failed at widths 1524, 1529, 1534, ...; PowerPoint's bottom at
+  heights 1188, 1193, 1198, .... Falling a pixel short instead showed the
+  window surface under the child (a dark seam), and Office's overlay of GDI
+  children covered the frame the same way. A strip above the client surfaces
+  along the right and bottom of the client area now shows the frame's own
+  pixels, placed with each commit of the window's buffer and transparent where
+  the frame has no exact position (`ea7297f`). Word (20 sizes), PowerPoint
+  (14) and Excel: every pixel of all four edges lit, no seam inside. During a
+  live drag the frame is missing in 8-10% of frames, where Word's buffer for
+  the new size has no frame yet (0.1.40: about 80%). Maximized edges are
+  unchanged (nothing above 41).
+  A held-back buffer still left the window's new size pending, which a restack
+  committed: PowerPoint's restore stretched for a frame in 3 of 6 restores at
+  1500x960, now 1 of 6 (`5d27baf`). The remaining one is a frame of KWin's
+  restore animation, not yet explained.
+  office-suite (Word 11, Excel 17, PowerPoint 8) and both multi-app smoke
+  rounds pass.
+
 - **No light frame around Office's windows** (a grey 1-pixel line showed on
   some edges of a window and not others; a maximized window had a grey line
   and a 3-pixel band along every edge of the screen). Office, which tells it
