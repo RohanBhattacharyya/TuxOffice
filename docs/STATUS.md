@@ -28,6 +28,63 @@ crash in `PrefetchAxis::Add`, and cross-app stress testing is in progress.
 
 ## Changes in this session
 
+- **Resizing, maximizing and restoring are smooth, with no white** (dragging a
+  window's sides did nothing, only Meta + right drag resized; a white band
+  followed the edge being dragged; maximize and restore from Office's own
+  caption buttons showed white panes for about 200 ms). Five causes:
+  - Office resizes its frame from the shadow strips around it, which are
+    subsurfaces of the frame: the press was on another surface, so the driver
+    gave the compositor no serial and KWin ignored the resize. The press on a
+    strip now starts it (`f6edd28`).
+  - Office maximizes and restores with ShowWindow, so Win32 changes size first
+    and only then asks the compositor. The configure that answered waited for
+    PowerPoint's message loop, busy laying out the new size: meanwhile its GPU
+    children showed at the new layout over the old, unpainted (white) surface.
+    A configure bringing the state the window already has is now applied on
+    the event thread at once (once per serial; a maximized window, which Win32
+    makes 8 px larger than the monitor, still gets the exact size from the
+    window thread) (`c84b95a`).
+  - New window surfaces started white and Office never paints its frame's.
+    A top-level window's new surface now starts in its class brush, which for
+    Office follows its theme (`0a0a0a` in Black); with DPI scaling the scaled
+    surface is kept and only its driver surface is new, which is filled too
+    (`cbd7da7`).
+  - The composition layers (Office's DComp drawing) cleared to white wherever
+    no visual drew, as in the new part of a layer before Office lays out its
+    visuals; Windows shows the window beneath there. They now clear to the
+    top-level window's brush (`8473dc3`).
+  - A maximized MDI child (PowerPoint's document window) had its 3D frame
+    drawn inside the MDI client while that had grown and the child had not yet
+    followed: a white line stayed at the old edge at every step. The frame of a
+    maximized MDI child lies outside the MDI client by design and is no longer
+    drawn (`3070c18`).
+  - Found on the way: committing a GPU child's surface to apply a crop while
+    its Vulkan present was in flight is a protocol error with explicit sync
+    (KWin ended PowerPoint while it maximized); such a commit is now left to
+    the present (`8741573`).
+
+  `tests/mdi-max-frame.c` (`1472a58`) moves a maximized MDI child inside a grown MDI
+  client: 0.1.38 draws its frame there (white, white, white, grey), now the
+  client's colour shows. office-suite (Word 11, Excel 17, PowerPoint 8) and both
+  multi-app smoke rounds pass; Word's edge drag, maximize and restore show no
+  white either. Not checked: a light Office theme (the test prefix's Office is
+  set to Black, which overrides the system setting). Seen on the way, also in
+  0.1.38: a new Excel workbook's cells are white until a click after a restore
+  turns them dark.
+
+  Holding the grown window until its GPU children had presented was tried and
+  dropped: KWin then stalled its maximize animation and Office only resized
+  its ribbon after the window was shown. Measured in the isolated session
+  (dark theme, 125%) with burst captures at 60-300 frames/s (helpers in
+  `~/.cache/tuxoffice-validation/bin`: `maxrest.sh`, `edgedrag.sh`,
+  `edgewhite.py`, `thinlines.py`): before, a restore showed 41% of the desktop
+  bands white for 3 frames, a maximize 69% for 15 frames, and an edge drag a
+  white band in 4 of 69 frames; with the surface fill alone, a white or light
+  grey strip still reached the window edge in 26 of 967 frames of a full-size
+  edge capture, with the layer clear too a thin white line remained in 28 of
+  940; now none in any of them, and maximize and restore change monotonically.
+- **Released as 0.1.39** (dist/0.1.39).
+
 - **PowerPoint's Screen Recording records** (Insert > Screen Recording; the
   area chooser took no drag, then the recording failed or stayed empty).
   In order of discovery: the area chooser went into PowerPoint's window,
