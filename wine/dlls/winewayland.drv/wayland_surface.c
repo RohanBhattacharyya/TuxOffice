@@ -1039,6 +1039,7 @@ BOOL wayland_surface_buffer_fits(struct wayland_surface *surface, struct wayland
     int height = surface->window.rect.bottom - surface->window.rect.top;
     RECT shown;
 
+    wayland_surface_update_shown(surface);
     wayland_surface_get_shown(surface, &shown);
     if (!shown.left && !shown.top && shown.right == width && shown.bottom == height) return TRUE;
     return buffer->width >= shown.left + wayland_surface_device_size(surface, shown.right - shown.left) &&

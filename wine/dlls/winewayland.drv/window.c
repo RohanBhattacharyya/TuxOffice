@@ -1474,8 +1474,11 @@ BOOL set_window_surface_contents(HWND hwnd, struct wayland_shm_buffer *shm_buffe
     }
     else if (wayland_surface)
     {
-        if (wayland_surface_reconfigure(wayland_surface) &&
-            wayland_surface_buffer_fits(wayland_surface, shm_buffer))
+        /* Check before reconfiguring: the new size would be pending state
+         * that any other commit of the surface, as a restack, applies to the
+         * buffer it shows. */
+        if (wayland_surface_buffer_fits(wayland_surface, shm_buffer) &&
+            wayland_surface_reconfigure(wayland_surface))
         {
             wayland_update_overlays(data, shm_buffer, damage_region);
             wayland_surface_attach_shm(wayland_surface, shm_buffer, damage_region);
