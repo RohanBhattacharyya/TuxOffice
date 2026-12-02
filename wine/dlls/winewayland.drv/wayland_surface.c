@@ -374,6 +374,58 @@ void wayland_forget_foreign_child(HWND hwnd)
         NtUserRemoveProp(root, xdg_foreign_child_prop);
 }
 
+/* An application that maximizes or restores its window itself, as Office does
+ * with its caption buttons, changes the window first and only then asks the
+ * compositor. Until the compositor agrees, the surface keeps its old size and
+ * the old buffer, which an application drawing with the GPU never painted:
+ * it showed white around the children already laid out at the new size, for
+ * as long as the application took to lay out and draw (about 200 ms for
+ * PowerPoint), since the configure waited for its message loop. When the
+ * configure brings the state the window already has, there is nothing for
+ * the window to do: show its contents at once. */
+static BOOL wayland_surface_apply_made_state(struct wayland_win_data *data)
+{
+    struct wayland_surface *surface = data->wayland_surface;
+    struct wayland_shm_buffer *contents;
+    static const enum wayland_surface_config_state mask = WAYLAND_SURFACE_CONFIG_STATE_MAXIMIZED |
+                                                          WAYLAND_SURFACE_CONFIG_STATE_FULLSCREEN;
+    struct wayland_surface_config *conf = &surface->requested;
+    int width, height;
+    BOOL exact;
+
+    if (surface->processing.serial || surface->resizing || surface->window.minimized) return FALSE;
+    if (conf->state & ~mask) return FALSE; /* resizing, tiled */
+    if ((conf->state & mask) != (surface->window.state & mask)) return FALSE;
+    if ((conf->state & mask) == (surface->current.state & mask)) return FALSE;
+    if (conf->state & WAYLAND_SURFACE_CONFIG_STATE_FULLSCREEN) return FALSE;
+
+    width = wayland_surface_size_from_window(surface, surface->window.rect.right - surface->window.rect.left);
+    height = wayland_surface_size_from_window(surface, surface->window.rect.bottom - surface->window.rect.top);
+    if (!wayland_surface_config_is_compatible(conf, width, height, surface->window.state)) return FALSE;
+    /* A window Win32 maximized reaches past the monitor by its frame, which
+     * the window geometry leaves out; the window thread still gives it the
+     * configured size, so leave the configure to it as well. */
+    exact = !(conf->state & WAYLAND_SURFACE_CONFIG_STATE_MAXIMIZED) ||
+            (width == conf->width && height == conf->height);
+
+    TRACE("hwnd=%p state %#x already made, %dx%d%s\n", surface->hwnd, conf->state, width, height,
+          exact ? "" : " (resize pending)");
+    surface->processing = *conf;
+    surface->processing.processed = TRUE;
+    if (exact) memset(conf, 0, sizeof(*conf));
+    /* without contents for the new size, the next flush commits */
+    if (wayland_surface_reconfigure(surface) && (contents = data->window_contents) &&
+        contents->width >= wayland_surface_device_size(surface, surface->window.rect.right - surface->window.rect.left) &&
+        contents->height >= wayland_surface_device_size(surface, surface->window.rect.bottom - surface->window.rect.top))
+    {
+        wayland_update_overlays(data, contents, NULL);
+        wayland_surface_attach_shm(surface, contents, NULL);
+        wl_surface_damage_buffer(surface->wl_surface, 0, 0, INT32_MAX, INT32_MAX);
+        wl_surface_commit(surface->wl_surface);
+    }
+    return exact;
+}
+
 static void xdg_surface_handle_configure(void *private, struct xdg_surface *xdg_surface,
                                          uint32_t serial)
 {
@@ -399,6 +451,9 @@ static void xdg_surface_handle_configure(void *private, struct xdg_surface *xdg_
         surface->pending.serial = serial;
         surface->requested = surface->pending;
         memset(&surface->pending, 0, sizeof(surface->pending));
+
+        if (!initial_configure && wayland_surface_apply_made_state(data))
+            should_post = FALSE;
     }
 
     wayland_win_data_release(data);
@@ -1194,7 +1249,9 @@ static BOOL wayland_surface_reconfigure_xdg(struct wayland_surface *surface,
     {
         surface->current = surface->processing;
         memset(&surface->processing, 0, sizeof(surface->processing));
-        xdg_surface_ack_configure(surface->xdg_surface, surface->current.serial);
+        if (surface->current.serial != surface->acked_serial)
+            xdg_surface_ack_configure(surface->xdg_surface, surface->current.serial);
+        surface->acked_serial = surface->current.serial;
     }
     /* If this is the initial configure, and we have a compatible requested
      * config, use that, in order to draw windows that don't go through the
@@ -1206,7 +1263,9 @@ static BOOL wayland_surface_reconfigure_xdg(struct wayland_surface *surface,
     {
         surface->current = surface->requested;
         memset(&surface->requested, 0, sizeof(surface->requested));
-        xdg_surface_ack_configure(surface->xdg_surface, surface->current.serial);
+        if (surface->current.serial != surface->acked_serial)
+            xdg_surface_ack_configure(surface->xdg_surface, surface->current.serial);
+        surface->acked_serial = surface->current.serial;
     }
     else if (!surface->current.serial ||
              !wayland_surface_config_is_compatible(&surface->current,

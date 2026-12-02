@@ -323,6 +323,7 @@ struct wayland_surface
     };
 
     struct wayland_surface_config pending, requested, processing, current;
+    uint32_t acked_serial; /* the last configure acknowledged, never acknowledged twice */
     BOOL resizing;
     struct wayland_window_config window;
     int content_width, content_height;
