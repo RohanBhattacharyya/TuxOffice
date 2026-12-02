@@ -28,6 +28,48 @@ crash in `PrefetchAxis::Add`, and cross-app stress testing is in progress.
 
 ## Changes in this session
 
+- **No light frame around Office's windows** (a grey 1-pixel line showed on
+  some edges of a window and not others; a maximized window had a grey line
+  and a 3-pixel band along every edge of the screen). Office, which tells it
+  runs on Windows 10, draws its own 1-pixel frame (`#7A7A7A`) in a 1-pixel
+  non-client area. Two causes:
+  - GPU children were cropped to their toplevel's window, not to its client
+    area as Windows clips children. Word's document view reaches 1 pixel past
+    the frame on the right and 30 below it, so it covered the frame there,
+    leaving the line on the left, the top and beside the navigation pane:
+    the line was complete on 2 sides of 4. Now it is complete on all four
+    (`37b905d`).
+  - Windows places a maximized window's frame outside the monitor (Word at
+    -4,-4, 2568x1608 on a 2560x1600 screen) and Office insets its client
+    area by it. The driver resized maximized windows to the compositor's
+    size, which brought the frame onto the screen. A Win32-maximized window
+    now keeps its rectangle, a maximize the compositor starts adds the frame
+    as Windows does, and the surface shows the window without that frame:
+    the buffer is cropped by a viewport source, so pixels stay one to one at
+    125%, and every surface coordinate (subsurfaces, overlays, popups,
+    pointer, drag and drop, text input) is offset by the crop. Nothing
+    brighter than 41 (`#292929`) is left on any screen edge, maximized by
+    Office's button or by KWin; the bottom row is that colour because Wine
+    reports an auto-hiding taskbar and Office, as on Windows, leaves a pixel
+    for it. Pointer positions and context menus land where they did. The
+    crop first stretched the restored window over the screen for a frame in
+    2 of 3 restores (0.1.39: 0 of 4): on restore, the window surface flushes
+    its new, smaller buffer before the new rectangle reaches the driver, and
+    it was shown with the maximized crop and size. Such a buffer now waits
+    for the rectangle: 0 of 5 (`d3abfa4`).
+
+  The frame itself is Office's: told it runs on Windows 11 (version and
+  `DWMWA_WINDOW_CORNER_PREFERENCE` answered), Office stops drawing it and
+  asks DWM for a `#616161` border and `#292929` caption instead, which Wine
+  does not implement, so Wine's own classic frame (white) showed; not
+  pursued. The installer warned that no Vulkan driver was found on systems
+  without `/etc/vulkan`: one `ls` of both folders failed when either was
+  missing. It now looks in the loader's folders one at a time (`03f913e`).
+  office-suite (Word 11, Excel 17, PowerPoint 8), both multi-app smoke rounds
+  and the PowerPoint edge drag pass with no white.
+  Measured with native-resolution captures in the isolated session (scratchpad
+  helpers `framegeo.c`, `edges.py`, `maxedges.py`, `wordcheck.sh`).
+
 - **Resizing, maximizing and restoring are smooth, with no white** (dragging a
   window's sides did nothing, only Meta + right drag resized; a white band
   followed the edge being dragged; maximize and restore from Office's own
