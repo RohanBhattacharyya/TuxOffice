@@ -1941,21 +1941,32 @@ static HWND *build_hwnd_list(HWND parent, BOOL children, ULONG *count)
     return list;
 }
 
+enum frame_strip
+{
+    FRAME_STRIP_NONE,
+    FRAME_STRIP_RIGHT,
+    FRAME_STRIP_BOTTOM,
+};
+
 /* GDI paints child windows into the window surface of their toplevel, below
  * all the client surfaces, while Windows shows a child above the client
  * surfaces painted before it. An overlay subsurface shows a copy of the
- * window surface pixels of such a child at its place in painting order. */
+ * window surface pixels of such a child at its place in painting order, or
+ * of a strip of the toplevel's frame, see wayland_frame_strip_place(). */
 struct wayland_overlay
 {
     struct wl_list link;
     HWND hwnd;
+    enum frame_strip frame_strip;
     RECT rect; /* in window surface coordinates of the toplevel */
+    RECT band; /* for a frame strip, the part of rect that shows the frame */
     struct wl_surface *wl_surface;
     struct wl_subsurface *wl_subsurface;
     struct wp_viewport *wp_viewport;
     struct wayland_shm_buffer *buffers[2];
     BOOL needs_contents;
     BOOL used;
+    BOOL hidden;
 };
 
 static void overlay_buffer_release(void *data, struct wl_buffer *buffer)
@@ -2055,15 +2066,17 @@ static void wayland_overlay_update(struct wayland_overlay *overlay, struct wayla
     int width = overlay->rect.right - overlay->rect.left;
     int height = overlay->rect.bottom - overlay->rect.top;
     RECT contents_rect = {0, 0, contents->width, contents->height}, rect;
+    /* a frame strip is transparent outside the frame */
+    enum wl_shm_format format = overlay->frame_strip ? WL_SHM_FORMAT_ARGB8888 : contents->format;
     struct wayland_shm_buffer *buffer = NULL;
     UINT i;
-    int y;
+    int x, y;
 
     for (i = 0; i < ARRAY_SIZE(overlay->buffers); i++)
     {
         if (!(buffer = overlay->buffers[i])) continue;
         if (!buffer->busy && buffer->width == width && buffer->height == height &&
-            buffer->format == contents->format)
+            buffer->format == format)
             break;
     }
     if (i == ARRAY_SIZE(overlay->buffers))
@@ -2074,12 +2087,26 @@ static void wayland_overlay_update(struct wayland_overlay *overlay, struct wayla
             if (!overlay->buffers[i] || !overlay->buffers[i]->busy) break;
         if (i == ARRAY_SIZE(overlay->buffers)) i = 0;
         if (overlay->buffers[i]) wayland_shm_buffer_unref(overlay->buffers[i]);
-        if (!(buffer = overlay->buffers[i] = wayland_shm_buffer_create(width, height, contents->format)))
+        if (!(buffer = overlay->buffers[i] = wayland_shm_buffer_create(width, height, format)))
             return;
         wl_buffer_add_listener(buffer->wl_buffer, &overlay_buffer_listener, buffer);
     }
 
-    if (intersect_rect(&rect, &overlay->rect, &contents_rect))
+    if (overlay->frame_strip)
+    {
+        memset(buffer->map_data, 0, width * height * bpp);
+        if (intersect_rect(&rect, &overlay->band, &contents_rect))
+        {
+            for (y = rect.top; y < rect.bottom; y++)
+            {
+                const UINT32 *src = (const UINT32 *)contents->map_data + y * contents->width;
+                UINT32 *dst = (UINT32 *)buffer->map_data + (y - overlay->rect.top) * width - overlay->rect.left;
+
+                for (x = rect.left; x < rect.right; x++) dst[x] = src[x] | 0xff000000;
+            }
+        }
+    }
+    else if (intersect_rect(&rect, &overlay->rect, &contents_rect))
     {
         for (y = rect.top; y < rect.bottom; y++)
         {
@@ -2095,6 +2122,82 @@ static void wayland_overlay_update(struct wayland_overlay *overlay, struct wayla
     wl_surface_damage_buffer(overlay->wl_surface, 0, 0, width, height);
     wl_surface_commit(overlay->wl_surface);
     overlay->needs_contents = FALSE;
+    overlay->hidden = FALSE;
+}
+
+/**********************************************************************
+ *          wayland_frame_strip_place
+ *
+ * A client surface is placed and sized in whole surface pixels, which reach
+ * the edge of the client area exactly only for some sizes: at 125%, a size
+ * that leaves 2 device pixels over a multiple of 5 does not exist. The
+ * surface then covers a device pixel more (see surface_extent_from_window()),
+ * which on the right and at the bottom of the client area is the window's
+ * frame: Office's one-pixel border showed the document view or the status
+ * bar instead at one window width or height in five. Windows clips children
+ * to the client area; show the frame there above the client surfaces, with
+ * the frame's own pixels.
+ */
+static void wayland_frame_strip_place(struct wayland_overlay *overlay, struct wayland_surface *surface)
+{
+    struct wayland_window_config *window = &surface->window;
+    double scale = window->scale;
+    int x, y, width, height;
+    RECT shown, band, rect;
+
+    /* the part of the window the toplevel shows */
+    wayland_surface_get_shown(surface, &shown);
+    shown.right = shown.left + wayland_surface_device_size(surface, shown.right - shown.left);
+    shown.bottom = shown.top + wayland_surface_device_size(surface, shown.bottom - shown.top);
+    /* A client surface covers at most the pixel a step of the scale skips.
+     * The strip is no wider either: while a window is maximized, its new
+     * rectangle may come before its new client area. */
+    band = shown;
+    if (IsRectEmpty(&window->client_rect)) SetRectEmpty(&band);
+    else if (overlay->frame_strip == FRAME_STRIP_RIGHT)
+    {
+        band.left = max(band.left, (int)(window->client_rect.right - window->rect.left));
+        band.right = min(band.right, band.left + (int)ceil(scale));
+    }
+    else
+    {
+        band.top = max(band.top, (int)(window->client_rect.bottom - window->rect.top));
+        band.bottom = min(band.bottom, band.top + (int)ceil(scale));
+    }
+
+    if (band.left >= band.right || band.top >= band.bottom)
+    {
+        SetRectEmpty(&overlay->rect);
+        SetRectEmpty(&overlay->band);
+        if (!overlay->hidden)
+        {
+            wl_surface_attach(overlay->wl_surface, NULL, 0, 0);
+            wl_surface_commit(overlay->wl_surface);
+            overlay->hidden = TRUE;
+        }
+        return;
+    }
+
+    /* Where the frame is no position the compositor shows exactly (one in
+     * five at 125%), the strip starts a pixel or two before and ends past
+     * it, and is transparent there. */
+    x = surface_edge_from_window(surface, band.left - shown.left);
+    y = surface_edge_from_window(surface, band.top - shown.top);
+    width = surface_extent_from_window(surface, x, band.right - shown.left);
+    height = surface_extent_from_window(surface, y, band.bottom - shown.top);
+    rect.left = shown.left + (int)round(x * scale);
+    rect.top = shown.top + (int)round(y * scale);
+    rect.right = rect.left + (int)round(width * scale);
+    rect.bottom = rect.top + (int)round(height * scale);
+    if (EqualRect(&overlay->rect, &rect) && EqualRect(&overlay->band, &band)) return;
+
+    TRACE("strip %u band %s rect %s subsurface=%d,%d+%dx%d\n", overlay->frame_strip,
+          wine_dbgstr_rect(&band), wine_dbgstr_rect(&rect), x, y, width, height);
+    overlay->rect = rect;
+    overlay->band = band;
+    overlay->needs_contents = TRUE;
+    wl_subsurface_set_position(overlay->wl_subsurface, x, y);
+    wp_viewport_set_destination(overlay->wp_viewport, max(1, width), max(1, height));
 }
 
 /**********************************************************************
@@ -2110,6 +2213,10 @@ void wayland_update_overlays(struct wayland_win_data *data, struct wayland_shm_b
 
     wl_list_for_each(overlay, &data->overlays, link)
     {
+        /* the frame moves with the window's size, which this commit applies */
+        if (overlay->frame_strip && data->wayland_surface)
+            wayland_frame_strip_place(overlay, data->wayland_surface);
+        if (IsRectEmpty(&overlay->rect)) continue;
         if (overlay->needs_contents || (damage_region && NtGdiRectInRegion(damage_region, &overlay->rect)))
             wayland_overlay_update(overlay, contents);
     }
@@ -2382,7 +2489,16 @@ static struct wayland_overlay *wayland_find_overlay(struct wayland_win_data *dat
     struct wayland_overlay *overlay;
 
     wl_list_for_each(overlay, &data->overlays, link)
-        if (overlay->hwnd == hwnd) return overlay;
+        if (overlay->hwnd == hwnd && !overlay->frame_strip) return overlay;
+    return NULL;
+}
+
+static struct wayland_overlay *wayland_find_frame_strip(struct wayland_win_data *data, enum frame_strip strip)
+{
+    struct wayland_overlay *overlay;
+
+    wl_list_for_each(overlay, &data->overlays, link)
+        if (overlay->frame_strip == strip) return overlay;
     return NULL;
 }
 
@@ -2557,6 +2673,21 @@ void wayland_restack_client_surfaces(HWND toplevel)
         wl_subsurface_place_above(overlay->wl_subsurface, below);
         below = overlay->wl_surface;
         overlaid = rects[i].window;
+    }
+
+    /* the frame above the client surfaces, see wayland_frame_strip_place() */
+    for (i = FRAME_STRIP_RIGHT; covered_count && i <= FRAME_STRIP_BOTTOM; i++)
+    {
+        if (!(overlay = wayland_find_frame_strip(toplevel_data, i)))
+        {
+            if (!(overlay = wayland_overlay_create(toplevel_data, toplevel))) continue;
+            overlay->frame_strip = i;
+            overlay->hidden = TRUE;
+        }
+        overlay->used = TRUE;
+        wayland_frame_strip_place(overlay, surface);
+        wl_subsurface_place_above(overlay->wl_subsurface, below);
+        below = overlay->wl_surface;
     }
 
     wl_list_for_each_safe(overlay, next, &toplevel_data->overlays, link)
