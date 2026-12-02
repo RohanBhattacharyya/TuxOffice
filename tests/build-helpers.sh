@@ -16,6 +16,7 @@ winegcc -b x86_64-windows -mconsole -o "$destination/office-probe.exe" "$HERE/of
 winegcc -b x86_64-windows -mconsole -o "$destination/office-functional.exe" "$HERE/office-functional.c" \
   -loleaut32 -lole32 -luuid
 winegcc -b x86_64-windows -mconsole -o "$destination/caption-buttons.exe" "$HERE/caption-buttons.c" -luser32 -lgdi32
+winegcc -b x86_64-windows -mconsole -o "$destination/mdi-max-frame.exe" "$HERE/mdi-max-frame.c" -luser32 -lgdi32
 winegcc -b x86_64-windows -mconsole -o "$destination/msgbox-close.exe" "$HERE/msgbox-close.c" -luser32
 winegcc -b x86_64-windows -mconsole -municode -o "$destination/file-dialog-probe.exe" "$HERE/file-dialog-probe.c" -lole32 -lshell32 -luuid
 winegcc -b i386-windows -mconsole -municode -o "$destination/file-dialog-probe32.exe" "$HERE/file-dialog-probe.c" -lole32 -lshell32 -luuid
