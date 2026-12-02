@@ -269,6 +269,9 @@ struct wayland_client_surface
     /* size of the image before it; the surface shows one of the two */
     UINT previous_width, previous_height;
     BOOL presenting; /* a present is updating the surface */
+    /* between a present's update and its end: the graphics driver is
+     * attaching and committing a buffer, under no lock of ours */
+    BOOL in_present;
     BOOL cropped; /* showing only the part inside its window */
     BOOL positioned; /* the subsurface was placed at x, y */
     int x, y;

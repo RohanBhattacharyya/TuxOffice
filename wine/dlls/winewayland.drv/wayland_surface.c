@@ -1225,8 +1225,13 @@ static BOOL wayland_surface_reconfigure_client(struct wayland_surface *surface,
         wp_viewport_set_destination(client->wp_viewport, width, height);
     else /* We can't have a 0x0 destination, use 1x1 instead. */
         wp_viewport_set_destination(client->wp_viewport, 1, 1);
-    /* the subsurface is desynchronized, this applies the crop right away */
-    if (!client->presenting && client->present_width) wl_surface_commit(client->wl_surface);
+    /* The subsurface is desynchronized, this applies the crop right away.
+     * A commit in the middle of a present would come between the graphics
+     * driver attaching its buffer and setting its release point, which with
+     * explicit sync is a protocol error that ends the process (KWin, while
+     * PowerPoint maximized); that present's own commit applies the crop. */
+    if (!client->presenting && client->present_width && !client->in_present)
+        wl_surface_commit(client->wl_surface);
     return moved;
 }
 
@@ -1728,6 +1733,7 @@ static void wayland_client_surface_update(struct client_surface *client)
     surface->presenting = client_surface_get_present_size(client, &width, &height);
     if (surface->presenting)
     {
+        surface->in_present = TRUE;
         surface->previous_width = surface->present_width;
         surface->previous_height = surface->present_height;
         surface->present_width = width;
@@ -1753,6 +1759,13 @@ static void wayland_client_surface_present(struct client_surface *client, HDC hd
     struct wayland_client_surface *surface = impl_from_client_surface(client);
     HWND hwnd = client->hwnd, toplevel = NtUserGetAncestor(hwnd, GA_ROOT);
     struct wayland_win_data *data;
+
+    if ((data = wayland_win_data_get(hwnd)))
+    {
+        surface->in_present = FALSE;
+        wayland_win_data_release(data);
+    }
+    else surface->in_present = FALSE;
 
     ensure_window_surface_contents(toplevel);
     set_client_surface(hwnd, surface);
