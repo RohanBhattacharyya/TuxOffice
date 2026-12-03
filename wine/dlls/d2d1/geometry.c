@@ -920,11 +920,51 @@ static void d2d_figure_end(struct d2d_figure *figure, D2D1_FIGURE_END figure_end
         figure->flags |= D2D_FIGURE_FLAG_CLOSED;
 }
 
+static D2D1_POINT_2F d2d_cubic_point(const D2D1_POINT_2F *p, float t)
+{
+    float u = 1.0f - t, a = u * u * u, b = 3.0f * u * u * t, c = 3.0f * u * t * t, d = t * t * t;
+    D2D1_POINT_2F r = {a * p[0].x + b * p[1].x + c * p[2].x + d * p[3].x,
+            a * p[0].y + b * p[1].y + c * p[2].y + d * p[3].y};
+    return r;
+}
+
+static D2D1_POINT_2F d2d_cubic_tangent(const D2D1_POINT_2F *p, float t)
+{
+    float u = 1.0f - t, a = 3.0f * u * u, b = 6.0f * u * t, c = 3.0f * t * t;
+    D2D1_POINT_2F r = {a * (p[1].x - p[0].x) + b * (p[2].x - p[1].x) + c * (p[3].x - p[2].x),
+            a * (p[1].y - p[0].y) + b * (p[2].y - p[1].y) + c * (p[3].y - p[2].y)};
+    return r;
+}
+
+/* Cubic Béziers are drawn as quadratic ones. A single quadratic cannot keep
+ * both end tangents: an ellipse, four cubics, came out with points at its
+ * ends, and so did every join of a smoothed chart line. Split each cubic into
+ * pieces, enough for each one's quadratic to stay within a ten-thousandth of
+ * the curve's size: the quadratic's distance from the cubic is at most
+ * √3/36·|p₃ - 3p₂ + 3p₁ - p₀|, and falls with the cube of the pieces. The
+ * pieces after the first start at split vertices, as those of intersections
+ * do, so that the original controls still describe the whole curve. */
+static unsigned int d2d_cubic_piece_count(const D2D1_POINT_2F *p)
+{
+    float dx = p[3].x - 3.0f * p[2].x + 3.0f * p[1].x - p[0].x;
+    float dy = p[3].y - 3.0f * p[2].y + 3.0f * p[1].y - p[0].y;
+    float error = sqrtf(dx * dx + dy * dy) * 0.0481125f, size = 0.0f, n;
+    unsigned int i;
+
+    for (i = 0; i < 3; ++i)
+        size += sqrtf((p[i + 1].x - p[i].x) * (p[i + 1].x - p[i].x) + (p[i + 1].y - p[i].y) * (p[i + 1].y - p[i].y));
+    if (!(size > 0.0f) || !(error > size * 1e-3f))
+        return 1;
+    n = ceilf(cbrtf(error / (size * 1e-3f)));
+    return n > 4.0f ? 4 : (unsigned int)n;
+}
+
 static bool d2d_figure_add_beziers(struct d2d_figure *figure, const D2D1_BEZIER_SEGMENT *beziers,
         UINT32 count)
 {
-    D2D1_POINT_2F p;
-    unsigned int i;
+    D2D1_POINT_2F p, c[4], s0, s1, d0, d1;
+    unsigned int i, j, pieces;
+    float t0, t1, h;
 
     for (i = 0; i < count; ++i)
     {
@@ -936,23 +976,40 @@ static bool d2d_figure_add_beziers(struct d2d_figure *figure, const D2D1_BEZIER_
             return false;
         }
 
-        /* FIXME: This tries to approximate a cubic Bézier with a quadratic one. */
-        p.x = (beziers[i].point1.x + beziers[i].point2.x) * 0.75f;
-        p.y = (beziers[i].point1.y + beziers[i].point2.y) * 0.75f;
-        p.x -= (figure->vertices[figure->vertex_count - 1].x + beziers[i].point3.x) * 0.25f;
-        p.y -= (figure->vertices[figure->vertex_count - 1].y + beziers[i].point3.y) * 0.25f;
-        figure->vertex_types[figure->vertex_count - 1] = D2D_VERTEX_TYPE_BEZIER;
+        c[0] = figure->vertices[figure->vertex_count - 1];
+        c[1] = beziers[i].point1;
+        c[2] = beziers[i].point2;
+        c[3] = beziers[i].point3;
+        pieces = d2d_cubic_piece_count(c);
 
-        d2d_rect_get_bezier_bounds(&bezier_bounds, &figure->vertices[figure->vertex_count - 1],
-                &p, &beziers[i].point3);
+        for (j = 0; j < pieces; ++j)
+        {
+            t0 = (float)j / pieces;
+            t1 = (float)(j + 1) / pieces;
+            h = (t1 - t0) / 3.0f;
+            s0 = j ? figure->vertices[figure->vertex_count - 1] : c[0];
+            s1 = j + 1 == pieces ? c[3] : d2d_cubic_point(c, t1);
+            d0 = d2d_cubic_tangent(c, t0);
+            d1 = d2d_cubic_tangent(c, t1);
 
-        if (!d2d_figure_add_bezier_controls(figure, 1, &p))
-            return false;
+            /* The piece's cubic controls are s0 + h·d0 and s1 - h·d1; the
+             * quadratic nearest to it has 3/4 of their sum less 1/4 of the
+             * ends as control. */
+            p.x = (s0.x + h * d0.x + s1.x - h * d1.x) * 0.75f - (s0.x + s1.x) * 0.25f;
+            p.y = (s0.y + h * d0.y + s1.y - h * d1.y) * 0.75f - (s0.y + s1.y) * 0.25f;
+            figure->vertex_types[figure->vertex_count - 1] = j ? D2D_VERTEX_TYPE_SPLIT_BEZIER
+                    : D2D_VERTEX_TYPE_BEZIER;
 
-        if (!d2d_figure_add_vertex(figure, beziers[i].point3))
-            return false;
+            d2d_rect_get_bezier_bounds(&bezier_bounds, &s0, &p, &s1);
 
-        d2d_rect_union(&figure->bounds, &bezier_bounds);
+            if (!d2d_figure_add_bezier_controls(figure, 1, &p))
+                return false;
+
+            if (!d2d_figure_add_vertex(figure, s1))
+                return false;
+
+            d2d_rect_union(&figure->bounds, &bezier_bounds);
+        }
     }
 
     return true;
@@ -2253,8 +2310,27 @@ static BOOL d2d_geometry_apply_intersections(struct d2d_geometry *geometry,
 /* Intersect the geometry's segments with themselves. This uses the
  * straightforward approach of testing everything against everything, but
  * there certainly exist more scalable algorithms for this. */
+/* The box around a segment's end points and, for a Bézier, its control
+ * point, which holds the curve. */
+static void d2d_figure_get_segment_hull(const struct d2d_figure *figure, size_t vertex_idx,
+        size_t control_idx, BOOL bezier, D2D1_RECT_F *hull)
+{
+    size_t next = vertex_idx + 1;
+    const D2D1_POINT_2F *p;
+
+    if (!bezier && next == figure->vertex_count)
+        next = 0;
+    p = &figure->vertices[vertex_idx];
+    hull->left = hull->right = p->x;
+    hull->top = hull->bottom = p->y;
+    d2d_rect_expand(hull, &figure->vertices[next]);
+    if (bezier)
+        d2d_rect_expand(hull, &figure->bezier_controls[control_idx]);
+}
+
 static BOOL d2d_geometry_intersect_self(struct d2d_geometry *geometry)
 {
+    D2D1_RECT_F hull_p, hull_q;
     struct d2d_geometry_intersections intersections = {0};
     const struct d2d_figure *figure_p, *figure_q;
     struct d2d_segment_idx idx_p, idx_q;
@@ -2276,6 +2352,8 @@ static BOOL d2d_geometry_intersect_self(struct d2d_geometry *geometry)
         {
             if ((type_p = figure_p->vertex_types[idx_p.vertex_idx]) == D2D_VERTEX_TYPE_END)
                 continue;
+            d2d_figure_get_segment_hull(figure_p, idx_p.vertex_idx, idx_p.control_idx,
+                    d2d_vertex_type_is_bezier(type_p), &hull_p);
 
             for (idx_q.figure_idx = 0; idx_q.figure_idx <= idx_p.figure_idx; ++idx_q.figure_idx)
             {
@@ -2299,6 +2377,16 @@ static BOOL d2d_geometry_intersect_self(struct d2d_geometry *geometry)
                 for (idx_q.vertex_idx = 0; idx_q.vertex_idx < max_q; ++idx_q.vertex_idx)
                 {
                     type_q = figure_q->vertex_types[idx_q.vertex_idx];
+                    /* Segments whose boxes are apart can't cross; most are. */
+                    d2d_figure_get_segment_hull(figure_q, idx_q.vertex_idx, idx_q.control_idx,
+                            d2d_vertex_type_is_bezier(type_q), &hull_q);
+                    if (hull_p.right < hull_q.left || hull_q.right < hull_p.left
+                            || hull_p.bottom < hull_q.top || hull_q.bottom < hull_p.top)
+                    {
+                        if (d2d_vertex_type_is_bezier(type_q))
+                            ++idx_q.control_idx;
+                        continue;
+                    }
                     if (d2d_vertex_type_is_bezier(type_q))
                     {
                         if (d2d_vertex_type_is_bezier(type_p))
@@ -3061,6 +3149,14 @@ static BOOL d2d_geometry_check_bezier_overlap(struct d2d_geometry *geometry,
     b[0] = &figure->vertices[idx_q->vertex_idx];
     b[1] = &figure->bezier_controls[idx_q->control_idx];
     b[2] = &figure->vertices[idx_q->vertex_idx + 1];
+
+    /* Triangles apart on either axis share no point. Most pairs are, and
+     * this keeps the search affordable for the pieces cubics are split into. */
+    if (max(max(a[0]->x, a[1]->x), a[2]->x) < min(min(b[0]->x, b[1]->x), b[2]->x)
+            || max(max(b[0]->x, b[1]->x), b[2]->x) < min(min(a[0]->x, a[1]->x), a[2]->x)
+            || max(max(a[0]->y, a[1]->y), a[2]->y) < min(min(b[0]->y, b[1]->y), b[2]->y)
+            || max(max(b[0]->y, b[1]->y), b[2]->y) < min(min(a[0]->y, a[1]->y), a[2]->y))
+        return FALSE;
 
     if (d2d_point_ccw(a[0], a[1], a[2]) == 0.0f || d2d_point_ccw(b[0], b[1], b[2]) == 0.0f)
         return FALSE;
