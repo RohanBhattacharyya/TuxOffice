@@ -133,7 +133,10 @@ struct d2d_ps_cb
     struct d2d_brush_cb opacity_brush;
     D2D1_VECTOR_4F coefficients;
     D2D1_MATRIX_5X4_F color_matrix;
-    unsigned int color_matrix_mode, padding[3];
+    unsigned int color_matrix_mode;
+    /* Samples in the coverage mask an antialiased draw is painted through, or 0. */
+    unsigned int mask_samples;
+    unsigned int padding[2];
 };
 
 struct d2d_vec4
@@ -246,6 +249,12 @@ struct d2d_device_context
     struct d2d_layer_frame *layers;
 
     struct d2d_indexed_objects vertex_buffers;
+
+    /* Antialiased geometry: set while its coverage is drawn into the device's
+     * mask, and while the brush is painted through that mask. */
+    BOOL aa_coverage_pass;
+    ID3D11ShaderResourceView *aa_mask_srv;
+    ID3D11Buffer *aa_quad_vb;
 };
 
 HRESULT d2d_d3d_create_render_target(struct d2d_device *device, IDXGISurface *surface, IUnknown *outer_unknown,
@@ -709,6 +718,7 @@ struct d2d_device
 
     ID3D10Blob *precompiled_shape_vs[D2D_SHAPE_TYPE_COUNT];
     ID3D10Blob *precompiled_shape_ps;
+    ID3D10Blob *precompiled_coverage_ps;
 
     /* Created once and shared by the device's contexts: creating them for each
      * context made every compatible render target parse and hash all the shaders. */
@@ -718,6 +728,17 @@ struct d2d_device
     ID3D11PixelShader *shared_ps;
     ID3D11Buffer *shared_ib, *shared_vb;
     ID3D11RasterizerState *shared_rs;
+
+    /* Antialiasing: a geometry's coverage is rasterised into a multisampled
+     * mask, then its brush is painted through the mask. Created when first
+     * needed, grown to the largest target, and used under the draw's locks. */
+    ID3D11PixelShader *aa_ps;
+    ID3D11RasterizerState *aa_rs;
+    ID3D11Texture2D *aa_texture;
+    ID3D11RenderTargetView *aa_rtv;
+    ID3D11ShaderResourceView *aa_srv;
+    unsigned int aa_width, aa_height, aa_samples;
+    bool aa_unavailable;
 
     struct d2d_indexed_objects shaders;
 };

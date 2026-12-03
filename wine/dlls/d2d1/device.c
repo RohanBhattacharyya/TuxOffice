@@ -851,6 +851,28 @@ static ID3D11BlendState *d2d_device_context_get_blend_state(struct d2d_device_co
     return context->primitive_bs[index];
 }
 
+static void d2d_device_context_get_scissor(struct d2d_device_context *render_target, D3D11_RECT *scissor_rect)
+{
+    if (render_target->clip_stack.count)
+    {
+        const D2D1_RECT_F *clip_rect;
+
+        clip_rect = &render_target->clip_stack.stack[render_target->clip_stack.count - 1];
+        /* Match the rasterizer's 8-bit subpixel grid before selecting pixel centres. */
+        scissor_rect->left = ceilf(roundf(min(max(clip_rect->left, 0.0f), render_target->pixel_size.width) * 256.0f) / 256.0f - 0.5f);
+        scissor_rect->top = ceilf(roundf(min(max(clip_rect->top, 0.0f), render_target->pixel_size.height) * 256.0f) / 256.0f - 0.5f);
+        scissor_rect->right = ceilf(roundf(min(max(clip_rect->right, 0.0f), render_target->pixel_size.width) * 256.0f) / 256.0f - 0.5f);
+        scissor_rect->bottom = ceilf(roundf(min(max(clip_rect->bottom, 0.0f), render_target->pixel_size.height) * 256.0f) / 256.0f - 0.5f);
+    }
+    else
+    {
+        scissor_rect->left = 0;
+        scissor_rect->top = 0;
+        scissor_rect->right = render_target->pixel_size.width;
+        scissor_rect->bottom = render_target->pixel_size.height;
+    }
+}
+
 static void d2d_device_context_draw(struct d2d_device_context *render_target, enum d2d_shape_type shape_type,
         ID3D11Buffer *ib, unsigned int index_count, ID3D11Buffer *vb, unsigned int vb_stride,
         struct d2d_brush *brush, struct d2d_brush *opacity_brush)
@@ -891,44 +913,47 @@ static void d2d_device_context_draw(struct d2d_device_context *render_target, en
     ID3D11DeviceContext1_PSSetConstantBuffers(context, 0, 1, &ps_cb);
     ID3D11DeviceContext1_PSSetShader(context, render_target->ps, NULL, 0);
     ID3D11DeviceContext1_RSSetViewports(context, 1, &vp);
-    if (render_target->clip_stack.count)
-    {
-        const D2D1_RECT_F *clip_rect;
-
-        clip_rect = &render_target->clip_stack.stack[render_target->clip_stack.count - 1];
-        /* Match the rasterizer's 8-bit subpixel grid before selecting pixel centres. */
-        scissor_rect.left = ceilf(roundf(min(max(clip_rect->left, 0.0f), render_target->pixel_size.width) * 256.0f) / 256.0f - 0.5f);
-        scissor_rect.top = ceilf(roundf(min(max(clip_rect->top, 0.0f), render_target->pixel_size.height) * 256.0f) / 256.0f - 0.5f);
-        scissor_rect.right = ceilf(roundf(min(max(clip_rect->right, 0.0f), render_target->pixel_size.width) * 256.0f) / 256.0f - 0.5f);
-        scissor_rect.bottom = ceilf(roundf(min(max(clip_rect->bottom, 0.0f), render_target->pixel_size.height) * 256.0f) / 256.0f - 0.5f);
-    }
-    else
-    {
-        scissor_rect.left = 0.0f;
-        scissor_rect.top = 0.0f;
-        scissor_rect.right = render_target->pixel_size.width;
-        scissor_rect.bottom = render_target->pixel_size.height;
-    }
+    d2d_device_context_get_scissor(render_target, &scissor_rect);
     ID3D11DeviceContext1_RSSetScissorRects(context, 1, &scissor_rect);
-    ID3D11DeviceContext1_RSSetState(context, render_target->rs);
-    ID3D11DeviceContext1_OMSetRenderTargets(context, 1, &render_target->target.bitmap->rtv, NULL);
-    if (brush)
+    if (render_target->aa_coverage_pass)
     {
-        ID3D11DeviceContext1_OMSetBlendState(context, d2d_device_context_get_blend_state(render_target),
-                NULL, D3D11_DEFAULT_SAMPLE_MASK);
-        d2d_brush_bind_resources(brush, render_target, 0);
-    }
-    else
-    {
+        /* Coverage only: the brush is painted through it afterwards. */
+        ID3D11DeviceContext1_PSSetShader(context, render_target->device->aa_ps, NULL, 0);
+        ID3D11DeviceContext1_RSSetState(context, render_target->device->aa_rs);
+        ID3D11DeviceContext1_OMSetRenderTargets(context, 1, &render_target->device->aa_rtv, NULL);
         ID3D11DeviceContext1_OMSetBlendState(context, NULL, NULL, D3D11_DEFAULT_SAMPLE_MASK);
     }
-    if (opacity_brush)
-        d2d_brush_bind_resources(opacity_brush, render_target, 1);
+    else
+    {
+        ID3D11DeviceContext1_RSSetState(context, render_target->rs);
+        ID3D11DeviceContext1_OMSetRenderTargets(context, 1, &render_target->target.bitmap->rtv, NULL);
+        if (brush)
+        {
+            ID3D11DeviceContext1_OMSetBlendState(context, d2d_device_context_get_blend_state(render_target),
+                    NULL, D3D11_DEFAULT_SAMPLE_MASK);
+            d2d_brush_bind_resources(brush, render_target, 0);
+        }
+        else
+        {
+            ID3D11DeviceContext1_OMSetBlendState(context, NULL, NULL, D3D11_DEFAULT_SAMPLE_MASK);
+        }
+        if (opacity_brush)
+            d2d_brush_bind_resources(opacity_brush, render_target, 1);
+        if (render_target->aa_mask_srv)
+            ID3D11DeviceContext1_PSSetShaderResources(context, 4, 1, &render_target->aa_mask_srv);
+    }
 
     if (ib)
         ID3D11DeviceContext1_DrawIndexed(context, index_count, 0, 0);
     else
         ID3D11DeviceContext1_Draw(context, index_count, 0);
+
+    if (render_target->aa_mask_srv)
+    {
+        ID3D11ShaderResourceView *null_srv = NULL;
+
+        ID3D11DeviceContext1_PSSetShaderResources(context, 4, 1, &null_srv);
+    }
 
     /* The saved D2D context state must not retain a swapchain backbuffer
      * after SetTarget(NULL). Each draw binds its target again above. */
@@ -1035,6 +1060,8 @@ static ULONG STDMETHODCALLTYPE d2d_device_context_inner_Release(IUnknown *iface)
         ID3D11RasterizerState_Release(context->rs);
         ID3D11Buffer_Release(context->vb);
         ID3D11Buffer_Release(context->ib);
+        if (context->aa_quad_vb)
+            ID3D11Buffer_Release(context->aa_quad_vb);
         ID3D11Buffer_Release(context->ps_cb);
         ID3D11PixelShader_Release(context->ps);
         ID3D11Buffer_Release(context->vs_cb);
@@ -1547,6 +1574,7 @@ static HRESULT d2d_device_context_update_ps_cb(struct d2d_device_context *contex
     cb_data->arithmetic = !!context->arithmetic_coefficients;
     cb_data->clamp_output = context->color_matrix ? context->color_matrix_clamp : context->arithmetic_clamp;
     cb_data->color_matrix_mode = context->color_matrix ? context->color_matrix_mode : 0;
+    cb_data->mask_samples = context->aa_mask_srv ? context->device->aa_samples : 0;
     if (context->color_matrix) cb_data->color_matrix = *context->color_matrix;
     if (context->arithmetic_coefficients)
         cb_data->coefficients = *context->arithmetic_coefficients;
@@ -1611,7 +1639,373 @@ static HRESULT d2d_device_context_update_vs_cb(struct d2d_device_context *contex
     return S_OK;
 }
 
+/* Device pixels from world coordinates: x' = a x + b y + c, y' = d x + e y + f. */
+struct d2d_aa_transform
+{
+    float a, b, c, d, e, f;
+};
+
+struct d2d_aa_bounds
+{
+    float left, top, right, bottom;
+    BOOL finite, integral;
+};
+
+static void d2d_aa_bounds_add(struct d2d_aa_bounds *bounds, const struct d2d_aa_transform *m, float x, float y)
+{
+    float dx = m->a * x + m->b * y + m->c, dy = m->d * x + m->e * y + m->f;
+
+    if (!isfinite(dx) || !isfinite(dy))
+    {
+        bounds->finite = FALSE;
+        return;
+    }
+    bounds->left = min(bounds->left, dx);
+    bounds->top = min(bounds->top, dy);
+    bounds->right = max(bounds->right, dx);
+    bounds->bottom = max(bounds->bottom, dy);
+    if (fabsf(dx - roundf(dx)) > 1.0f / 512.0f || fabsf(dy - roundf(dy)) > 1.0f / 512.0f)
+        bounds->integral = FALSE;
+}
+
+static D2D1_POINT_2F d2d_aa_geometry_point(const D2D1_MATRIX_3X2_F *g, D2D1_POINT_2F p)
+{
+    D2D1_POINT_2F r = {p.x * g->_11 + p.y * g->_21 + g->_31, p.x * g->_12 + p.y * g->_22 + g->_32};
+    return r;
+}
+
+/* Where the outline vertex shaders put a vertex: see shape_vs_code_outline. */
+static void d2d_aa_bounds_add_outline(struct d2d_aa_bounds *bounds, const struct d2d_aa_transform *m,
+        const D2D1_MATRIX_3X2_F *g, D2D1_POINT_2F position, D2D1_POINT_2F prev, D2D1_POINT_2F next,
+        float stroke_width)
+{
+    float qpx, qpy, qnx, qny, l, vx, vy;
+    D2D1_POINT_2F p;
+
+    p = d2d_aa_geometry_point(g, position);
+    qpx = prev.x * g->_11 + prev.y * g->_21;
+    qpy = prev.x * g->_12 + prev.y * g->_22;
+    qnx = next.x * g->_11 + next.y * g->_21;
+    qny = next.x * g->_12 + next.y * g->_22;
+    l = sqrtf(qpx * qpx + qpy * qpy);
+    qpx /= l;
+    qpy /= l;
+    l = sqrtf(qnx * qnx + qny * qny);
+    qnx /= l;
+    qny /= l;
+    vx = -qpy;
+    vy = qpx;
+    l = -(vx * qnx + vy * qny) / (1.0f + qpx * qnx + qpy * qny);
+    p.x += 0.5f * stroke_width * (l * qpx + vx);
+    p.y += 0.5f * stroke_width * (l * qpy + vy);
+    d2d_aa_bounds_add(bounds, m, p.x, p.y);
+}
+
+static BOOL d2d_device_ensure_aa_mask(struct d2d_device *device, ID3D11Device1 *d3d_device,
+        unsigned int width, unsigned int height)
+{
+    D3D11_TEXTURE2D_DESC desc;
+    UINT quality = 0;
+    HRESULT hr;
+
+    if (device->aa_unavailable || !device->aa_ps || !device->aa_rs)
+        return FALSE;
+    if (device->aa_texture && device->aa_width >= width && device->aa_height >= height)
+        return TRUE;
+
+    /* The shape shader reads eight samples. */
+    if (FAILED(ID3D11Device1_CheckMultisampleQualityLevels(d3d_device, DXGI_FORMAT_R8_UNORM, 8, &quality))
+            || !quality)
+    {
+        WARN("No 8x multisampling for R8_UNORM; geometry will not be antialiased.\n");
+        device->aa_unavailable = true;
+        return FALSE;
+    }
+    device->aa_samples = 8;
+
+    /* Grow in steps, so that a run of slightly larger targets does not
+     * recreate it each time. */
+    width = (max(width, device->aa_width) + 255) & ~255u;
+    height = (max(height, device->aa_height) + 255) & ~255u;
+
+    if (device->aa_srv) ID3D11ShaderResourceView_Release(device->aa_srv);
+    if (device->aa_rtv) ID3D11RenderTargetView_Release(device->aa_rtv);
+    if (device->aa_texture) ID3D11Texture2D_Release(device->aa_texture);
+    device->aa_srv = NULL;
+    device->aa_rtv = NULL;
+    device->aa_texture = NULL;
+    device->aa_width = device->aa_height = 0;
+
+    desc.Width = width;
+    desc.Height = height;
+    desc.MipLevels = 1;
+    desc.ArraySize = 1;
+    desc.Format = DXGI_FORMAT_R8_UNORM;
+    desc.SampleDesc.Count = 8;
+    desc.SampleDesc.Quality = D3D11_STANDARD_MULTISAMPLE_PATTERN;
+    desc.Usage = D3D11_USAGE_DEFAULT;
+    desc.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
+    desc.CPUAccessFlags = 0;
+    desc.MiscFlags = 0;
+    if (FAILED(hr = ID3D11Device1_CreateTexture2D(d3d_device, &desc, NULL, &device->aa_texture)))
+    {
+        desc.SampleDesc.Quality = 0;
+        hr = ID3D11Device1_CreateTexture2D(d3d_device, &desc, NULL, &device->aa_texture);
+    }
+    if (FAILED(hr)
+            || FAILED(hr = ID3D11Device1_CreateRenderTargetView(d3d_device,
+                    (ID3D11Resource *)device->aa_texture, NULL, &device->aa_rtv))
+            || FAILED(hr = ID3D11Device1_CreateShaderResourceView(d3d_device,
+                    (ID3D11Resource *)device->aa_texture, NULL, &device->aa_srv)))
+    {
+        WARN("Failed to create the coverage mask, hr %#lx; geometry will not be antialiased.\n", hr);
+        if (device->aa_rtv) ID3D11RenderTargetView_Release(device->aa_rtv);
+        if (device->aa_texture) ID3D11Texture2D_Release(device->aa_texture);
+        device->aa_rtv = NULL;
+        device->aa_texture = NULL;
+        device->aa_unavailable = true;
+        return FALSE;
+    }
+    device->aa_width = width;
+    device->aa_height = height;
+    return TRUE;
+}
+
+static void d2d_device_context_get_aa_transform(struct d2d_device_context *context, struct d2d_aa_transform *m)
+{
+    const D2D1_MATRIX_3X2_F *w = &context->drawing_state.transform;
+    float sx = 1.0f, sy = 1.0f;
+
+    if (context->drawing_state.unitMode != D2D1_UNIT_MODE_PIXELS)
+    {
+        sx = context->desc.dpiX / 96.0f;
+        sy = context->desc.dpiY / 96.0f;
+    }
+    m->a = w->_11 * sx;
+    m->b = w->_21 * sx;
+    m->c = w->_31 * sx;
+    m->d = w->_12 * sy;
+    m->e = w->_22 * sy;
+    m->f = w->_32 * sy;
+}
+
+/* Direct2D antialiases geometry by its coverage of each pixel (PER_PRIMITIVE,
+ * the default). Drawn with one sample a pixel, a 2.25 pt chart line at 125%
+ * covered whole rows of 3 or 4 pixels with stairs along every slope, and
+ * 0.75 pt gridlines either a whole row or none. So the geometry's coverage is
+ * drawn into an 8x multisampled mask first, and the brush is then painted
+ * through it over the pixels the geometry can reach. Returns FALSE to draw
+ * the geometry as before: aliased mode, or nothing for the mask to improve. */
+static BOOL d2d_device_context_begin_aa(struct d2d_device_context *context,
+        const struct d2d_geometry *geometry, float stroke_width, BOOL outline, D3D11_RECT *rect)
+{
+    struct d2d_aa_bounds bounds = {INFINITY, INFINITY, -INFINITY, -INFINITY, TRUE, TRUE};
+    const D2D1_MATRIX_3X2_F *g = &geometry->transform;
+    ID3D11DeviceContext1 *d3d_context;
+    ID3D11Multithread *multithread;
+    struct d2d_aa_transform m;
+    static const float zero[4];
+    D3D11_RECT scissor;
+    D2D1_POINT_2F p;
+    size_t i;
+
+    if (context->drawing_state.antialiasMode != D2D1_ANTIALIAS_MODE_PER_PRIMITIVE)
+        return FALSE;
+    if (context->target.type != D2D_TARGET_BITMAP || !context->target.bitmap->rtv)
+        return FALSE;
+
+    d2d_device_context_get_aa_transform(context, &m);
+    if (fabsf(m.a * m.e - m.b * m.d) < 1e-12f)
+        return FALSE;
+
+    if (outline)
+    {
+        for (i = 0; i < geometry->outline.vertex_count; ++i)
+        {
+            const struct d2d_outline_vertex *v = &geometry->outline.vertices[i];
+            d2d_aa_bounds_add_outline(&bounds, &m, g, v->position, v->prev, v->next, stroke_width);
+        }
+        for (i = 0; i < geometry->outline.bezier_count; ++i)
+        {
+            const struct d2d_curve_outline_vertex *v = &geometry->outline.beziers[i];
+            d2d_aa_bounds_add_outline(&bounds, &m, g, v->position, v->prev, v->next, stroke_width);
+        }
+        for (i = 0; i < geometry->outline.arc_count; ++i)
+        {
+            const struct d2d_curve_outline_vertex *v = &geometry->outline.arcs[i];
+            d2d_aa_bounds_add_outline(&bounds, &m, g, v->position, v->prev, v->next, stroke_width);
+        }
+    }
+    else
+    {
+        for (i = 0; i < geometry->fill.vertex_count; ++i)
+        {
+            p = d2d_aa_geometry_point(g, geometry->fill.vertices[i]);
+            d2d_aa_bounds_add(&bounds, &m, p.x, p.y);
+        }
+        for (i = 0; i < geometry->fill.bezier_vertex_count; ++i)
+        {
+            p = d2d_aa_geometry_point(g, geometry->fill.bezier_vertices[i].position);
+            d2d_aa_bounds_add(&bounds, &m, p.x, p.y);
+        }
+        for (i = 0; i < geometry->fill.arc_vertex_count; ++i)
+        {
+            p = d2d_aa_geometry_point(g, geometry->fill.arc_vertices[i].position);
+            d2d_aa_bounds_add(&bounds, &m, p.x, p.y);
+        }
+
+        /* A rectangle on whole pixels covers each pixel fully or not at all:
+         * most of what Office fills. */
+        if (bounds.finite && bounds.integral && !geometry->fill.bezier_vertex_count
+                && !geometry->fill.arc_vertex_count)
+        {
+            BOOL rectangle = TRUE;
+
+            for (i = 0; i < geometry->fill.vertex_count && rectangle; ++i)
+            {
+                float x, y;
+
+                p = d2d_aa_geometry_point(g, geometry->fill.vertices[i]);
+                x = roundf(m.a * p.x + m.b * p.y + m.c);
+                y = roundf(m.d * p.x + m.e * p.y + m.f);
+                rectangle = (x == roundf(bounds.left) || x == roundf(bounds.right))
+                        && (y == roundf(bounds.top) || y == roundf(bounds.bottom));
+            }
+            if (rectangle)
+                return FALSE;
+        }
+    }
+
+    d2d_device_context_get_scissor(context, &scissor);
+    if (bounds.finite && bounds.left <= bounds.right)
+    {
+        rect->left = max(scissor.left, (LONG)max(floorf(bounds.left) - 1.0f, -1.0f));
+        rect->top = max(scissor.top, (LONG)max(floorf(bounds.top) - 1.0f, -1.0f));
+        rect->right = min(scissor.right, (LONG)min(ceilf(bounds.right) + 1.0f, 65536.0f));
+        rect->bottom = min(scissor.bottom, (LONG)min(ceilf(bounds.bottom) + 1.0f, 65536.0f));
+    }
+    else
+    {
+        *rect = scissor;
+    }
+    if (rect->left >= rect->right || rect->top >= rect->bottom)
+        return FALSE;
+
+    if (!d2d_device_ensure_aa_mask(context->device, context->d3d_device,
+            context->pixel_size.width, context->pixel_size.height))
+        return FALSE;
+
+    ID3D11Device1_GetImmediateContext1(context->d3d_device, &d3d_context);
+    if (FAILED(ID3D11DeviceContext1_QueryInterface(d3d_context, &IID_ID3D11Multithread, (void **)&multithread)))
+        multithread = NULL;
+    if (multithread)
+        ID3D11Multithread_Enter(multithread);
+    ID3D11DeviceContext1_ClearView(d3d_context, (ID3D11View *)context->device->aa_rtv, zero, rect, 1);
+    if (multithread)
+    {
+        ID3D11Multithread_Leave(multithread);
+        ID3D11Multithread_Release(multithread);
+    }
+    ID3D11DeviceContext1_Release(d3d_context);
+
+    context->aa_coverage_pass = TRUE;
+    return TRUE;
+}
+
+/* Paints the brush through the coverage drawn since d2d_device_context_begin_aa(). */
+static void d2d_device_context_end_aa(struct d2d_device_context *context, struct d2d_brush *brush,
+        struct d2d_brush *opacity_brush, const D3D11_RECT *rect)
+{
+    D3D11_MAPPED_SUBRESOURCE map_desc;
+    ID3D11DeviceContext *d3d_context;
+    D3D11_BUFFER_DESC buffer_desc;
+    struct d2d_aa_transform m;
+    D2D1_POINT_2F quad[4];
+    float det, x, y;
+    unsigned int i;
+    HRESULT hr;
+
+    context->aa_coverage_pass = FALSE;
+
+    /* The rectangle's corners in world coordinates, drawn with the triangle
+     * shader under the world transform, so that brushes sample as for the
+     * geometry itself. */
+    d2d_device_context_get_aa_transform(context, &m);
+    det = m.a * m.e - m.b * m.d;
+    for (i = 0; i < 4; ++i)
+    {
+        x = (i < 2 ? rect->left : rect->right) - m.c;
+        y = (i & 1 ? rect->bottom : rect->top) - m.f;
+        quad[i].x = (m.e * x - m.b * y) / det;
+        quad[i].y = (m.a * y - m.d * x) / det;
+    }
+
+    if (FAILED(hr = d2d_device_context_update_vs_cb(context, &identity, 0.0f)))
+    {
+        WARN("Failed to update vs constant buffer, hr %#lx.\n", hr);
+        return;
+    }
+    context->aa_mask_srv = context->device->aa_srv;
+    if (FAILED(hr = d2d_device_context_update_ps_cb(context, brush, opacity_brush, FALSE, FALSE)))
+    {
+        WARN("Failed to update ps constant buffer, hr %#lx.\n", hr);
+        context->aa_mask_srv = NULL;
+        return;
+    }
+
+    if (!context->aa_quad_vb)
+    {
+        buffer_desc.ByteWidth = sizeof(quad);
+        buffer_desc.Usage = D3D11_USAGE_DYNAMIC;
+        buffer_desc.BindFlags = D3D11_BIND_VERTEX_BUFFER;
+        buffer_desc.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
+        buffer_desc.MiscFlags = 0;
+        buffer_desc.StructureByteStride = 0;
+        if (FAILED(hr = ID3D11Device1_CreateBuffer(context->d3d_device, &buffer_desc, NULL, &context->aa_quad_vb)))
+        {
+            WARN("Failed to create vertex buffer, hr %#lx.\n", hr);
+            context->aa_quad_vb = NULL;
+            context->aa_mask_srv = NULL;
+            return;
+        }
+    }
+    ID3D11Device1_GetImmediateContext(context->d3d_device, &d3d_context);
+    hr = ID3D11DeviceContext_Map(d3d_context, (ID3D11Resource *)context->aa_quad_vb, 0,
+            D3D11_MAP_WRITE_DISCARD, 0, &map_desc);
+    if (SUCCEEDED(hr))
+    {
+        memcpy(map_desc.pData, quad, sizeof(quad));
+        ID3D11DeviceContext_Unmap(d3d_context, (ID3D11Resource *)context->aa_quad_vb, 0);
+    }
+    ID3D11DeviceContext_Release(d3d_context);
+    if (SUCCEEDED(hr))
+        d2d_device_context_draw(context, D2D_SHAPE_TYPE_TRIANGLE, context->ib, 6, context->aa_quad_vb,
+                sizeof(*quad), brush, opacity_brush);
+    else
+        WARN("Failed to map vertex buffer, hr %#lx.\n", hr);
+    context->aa_mask_srv = NULL;
+}
+
+static void d2d_device_context_draw_geometry_aliased(struct d2d_device_context *render_target,
+        const struct d2d_geometry *geometry, struct d2d_brush *brush, float stroke_width);
+
 static void d2d_device_context_draw_geometry(struct d2d_device_context *render_target,
+        const struct d2d_geometry *geometry, struct d2d_brush *brush, float stroke_width)
+{
+    D3D11_RECT rect;
+    BOOL aa;
+
+    if (render_target->cs)
+        EnterCriticalSection(render_target->cs);
+    aa = d2d_device_context_begin_aa(render_target, geometry, stroke_width, TRUE, &rect);
+    d2d_device_context_draw_geometry_aliased(render_target, geometry, brush, stroke_width);
+    if (aa)
+        d2d_device_context_end_aa(render_target, brush, NULL, &rect);
+    if (render_target->cs)
+        LeaveCriticalSection(render_target->cs);
+}
+
+static void d2d_device_context_draw_geometry_aliased(struct d2d_device_context *render_target,
         const struct d2d_geometry *geometry, struct d2d_brush *brush, float stroke_width)
 {
     D3D11_SUBRESOURCE_DATA buffer_data;
@@ -1803,7 +2197,26 @@ static void STDMETHODCALLTYPE d2d_device_context_DrawGeometry(ID2D1DeviceContext
     d2d_device_context_draw_geometry(context, geometry_impl, brush_impl, stroke_width);
 }
 
+static void d2d_device_context_fill_geometry_aliased(struct d2d_device_context *render_target,
+        const struct d2d_geometry *geometry, struct d2d_brush *brush, struct d2d_brush *opacity_brush);
+
 static void d2d_device_context_fill_geometry(struct d2d_device_context *render_target,
+        const struct d2d_geometry *geometry, struct d2d_brush *brush, struct d2d_brush *opacity_brush)
+{
+    D3D11_RECT rect;
+    BOOL aa;
+
+    if (render_target->cs)
+        EnterCriticalSection(render_target->cs);
+    aa = d2d_device_context_begin_aa(render_target, geometry, 0.0f, FALSE, &rect);
+    d2d_device_context_fill_geometry_aliased(render_target, geometry, brush, opacity_brush);
+    if (aa)
+        d2d_device_context_end_aa(render_target, brush, opacity_brush, &rect);
+    if (render_target->cs)
+        LeaveCriticalSection(render_target->cs);
+}
+
+static void d2d_device_context_fill_geometry_aliased(struct d2d_device_context *render_target,
         const struct d2d_geometry *geometry, struct d2d_brush *brush, struct d2d_brush *opacity_brush)
 {
     D3D11_SUBRESOURCE_DATA buffer_data;
@@ -2500,7 +2913,8 @@ static void STDMETHODCALLTYPE d2d_device_context_SetTransform(ID2D1DeviceContext
 {
     struct d2d_device_context *context = impl_from_ID2D1DeviceContext(iface);
 
-    TRACE("iface %p, transform %p.\n", iface, transform);
+    TRACE("iface %p, transform {%.8e, %.8e, %.8e, %.8e, %.8e, %.8e}.\n", iface, transform->_11, transform->_12,
+            transform->_21, transform->_22, transform->_31, transform->_32);
 
     if (context->target.type == D2D_TARGET_COMMAND_LIST)
         d2d_command_list_set_transform(context->target.command_list, transform);
@@ -6818,16 +7232,19 @@ static const char shape_ps_code[] =
     "float4 coefficients;\n"
     "float4 color_matrix[5];\n"
     "uint color_matrix_mode;\n"
+    "uint mask_samples;\n"
     "\n"
     "SamplerState s0, s1;\n"
     "Texture2D t0, t1;\n"
     "Buffer<float4> b0, b1;\n"
+    "Texture2DMS<float, 8> mask : register(t4);\n"
     "\n"
     "struct input\n"
     "{\n"
     "    float2 p : WORLD_POSITION;\n"
     "    float4 b : BEZIER;\n"
     "    nointerpolation float2x2 stroke_transform : STROKE_TRANSFORM;\n"
+    "    float4 position : SV_POSITION;\n"
     "};\n"
     "\n"
     "float srgb_to_linear(float value)\n"
@@ -7048,7 +7465,81 @@ static const char shape_ps_code[] =
     "        }\n"
     "    }\n"
     "\n"
+    "    /* An antialiased draw: its coverage is in the mask's samples. */\n"
+    "    if (mask_samples)\n"
+    "    {\n"
+    "        int2 xy = int2(i.position.xy);\n"
+    "        float coverage = 0.0f;\n"
+    "        uint s;\n"
+    "\n"
+    "        [unroll] for (s = 0; s < 8; ++s)\n"
+    "            coverage += mask.Load(xy, s);\n"
+    "        colour *= coverage / 8.0f;\n"
+    "    }\n"
+    "\n"
     "    return colour;\n"
+    "}\n";
+/* Draws a geometry's coverage into the antialiasing mask. Triangle edges are
+ * covered per sample by the rasteriser; curves are tested here at each of the
+ * eight standard sample positions. The curve's coordinates are affine across
+ * a triangle, so their derivatives give them exactly at each sample. The
+ * constant buffer is the shape shader's, which starts with these two. */
+static const char coverage_ps_code[] =
+    "bool outline;\n"
+    "bool is_arc;\n"
+    "\n"
+    "struct input\n"
+    "{\n"
+    "    float2 p : WORLD_POSITION;\n"
+    "    float4 b : BEZIER;\n"
+    "    nointerpolation float2x2 stroke_transform : STROKE_TRANSFORM;\n"
+    "};\n"
+    "\n"
+    "static const float2 offsets[8] =\n"
+    "{\n"
+    "    float2( 1.0, -3.0), float2(-1.0,  3.0), float2( 5.0,  1.0), float2(-3.0, -5.0),\n"
+    "    float2(-5.0,  5.0), float2(-7.0, -1.0), float2( 3.0,  7.0), float2( 7.0, -7.0),\n"
+    "};\n"
+    "\n"
+    "float4 main(struct input i, out uint mask : SV_Coverage) : SV_Target\n"
+    "{\n"
+    "    float4 b_dx = ddx(i.b), b_dy = ddy(i.b), uv;\n"
+    "    float2 du = float2(b_dx.x, b_dy.x), dv = float2(b_dx.y, b_dy.y), df;\n"
+    "    bool inside;\n"
+    "    uint s;\n"
+    "\n"
+    "    mask = 0;\n"
+    "    [unroll] for (s = 0; s < 8; ++s)\n"
+    "    {\n"
+    "        uv = i.b + (b_dx * offsets[s].x + b_dy * offsets[s].y) / 16.0f;\n"
+    "        if (outline)\n"
+    "        {\n"
+    "            if (!is_arc)\n"
+    "            {\n"
+    "                df = 2.0f * uv.x * du - dv;\n"
+    "                inside = dot(df, uv.zw) >= 0.0f\n"
+    "                        && length(mul(i.stroke_transform, df)) >= abs(uv.x * uv.x - uv.y);\n"
+    "            }\n"
+    "            else\n"
+    "            {\n"
+    "                df = 2.0f * uv.x * du + 2.0f * uv.y * dv;\n"
+    "                inside = dot(df, uv.zw) >= 0.0f\n"
+    "                        && length(mul(i.stroke_transform, df)) >= abs(uv.x * uv.x + uv.y * uv.y - 1.0f);\n"
+    "            }\n"
+    "        }\n"
+    "        else if (!is_arc)\n"
+    "        {\n"
+    "            inside = (uv.x * uv.x - uv.y) * uv.z >= 0.0f;\n"
+    "        }\n"
+    "        else\n"
+    "        {\n"
+    "            inside = (uv.x * uv.x + uv.y * uv.y - 1.0f) * uv.z >= 0.0f;\n"
+    "        }\n"
+    "        if (inside)\n"
+    "            mask |= 1u << s;\n"
+    "    }\n"
+    "\n"
+    "    return float4(1.0f, 1.0f, 1.0f, 1.0f);\n"
     "}\n";
 static const struct shape_info
 {
@@ -7078,6 +7569,7 @@ static struct
     INIT_ONCE once;
     ID3D10Blob *vs[ARRAY_SIZE(shape_info)];
     ID3D10Blob *ps;
+    ID3D10Blob *coverage_ps;
     HRESULT hr;
 }
 shape_shaders =
@@ -7087,7 +7579,7 @@ shape_shaders =
 
 static BOOL CALLBACK d2d_compile_shape_shaders_once(INIT_ONCE *once, void *param, void **context)
 {
-    ID3D10Blob *compiled;
+    ID3D10Blob *compiled, *errors = NULL;
     unsigned int i;
 
     shape_shaders.hr = S_OK;
@@ -7112,6 +7604,17 @@ static BOOL CALLBACK d2d_compile_shape_shaders_once(INIT_ONCE *once, void *param
         goto fail;
     }
     shape_shaders.ps = compiled;
+
+    /* Optional: without it, geometry is drawn aliased. */
+    if (FAILED(D3DCompile(coverage_ps_code, sizeof(coverage_ps_code) - 1, "coverage_ps", NULL, NULL,
+            "main", "ps_4_1", 0, 0, &shape_shaders.coverage_ps, &errors)))
+    {
+        WARN("Failed to compile the coverage pixel shader; geometry will not be antialiased: %s\n",
+                errors ? debugstr_a(ID3D10Blob_GetBufferPointer(errors)) : "");
+        shape_shaders.coverage_ps = NULL;
+    }
+    if (errors)
+        ID3D10Blob_Release(errors);
     return TRUE;
 
 fail:
@@ -7139,6 +7642,8 @@ static HRESULT d2d_device_init_shape_shaders(struct d2d_device *device)
     }
     ID3D10Blob_AddRef(shape_shaders.ps);
     device->precompiled_shape_ps = shape_shaders.ps;
+    if ((device->precompiled_coverage_ps = shape_shaders.coverage_ps))
+        ID3D10Blob_AddRef(device->precompiled_coverage_ps);
     return S_OK;
 }
 
@@ -7169,6 +7674,17 @@ static void d2d_device_release_shared_resources(struct d2d_device *device)
     if (device->shared_ib) ID3D11Buffer_Release(device->shared_ib);
     if (device->shared_vb) ID3D11Buffer_Release(device->shared_vb);
     if (device->shared_rs) ID3D11RasterizerState_Release(device->shared_rs);
+    if (device->aa_ps) ID3D11PixelShader_Release(device->aa_ps);
+    if (device->aa_rs) ID3D11RasterizerState_Release(device->aa_rs);
+    if (device->aa_srv) ID3D11ShaderResourceView_Release(device->aa_srv);
+    if (device->aa_rtv) ID3D11RenderTargetView_Release(device->aa_rtv);
+    if (device->aa_texture) ID3D11Texture2D_Release(device->aa_texture);
+    device->aa_ps = NULL;
+    device->aa_rs = NULL;
+    device->aa_srv = NULL;
+    device->aa_rtv = NULL;
+    device->aa_texture = NULL;
+    device->aa_width = device->aa_height = 0;
     memset(device->shared_shape_resources, 0, sizeof(device->shared_shape_resources));
     device->shared_ps = NULL;
     device->shared_ib = device->shared_vb = NULL;
@@ -7264,6 +7780,23 @@ static HRESULT d2d_device_get_shared_resources(struct d2d_device *device, ID3D11
     {
         WARN("Failed to create clear rasteriser state, hr %#lx.\n", hr);
         goto done;
+    }
+
+    /* Optional, as the coverage shader is: geometry is drawn aliased without them. */
+    if ((precompiled = device->precompiled_coverage_ps))
+    {
+        if (FAILED(ID3D11Device1_CreatePixelShader(d3d_device, ID3D10Blob_GetBufferPointer(precompiled),
+                ID3D10Blob_GetBufferSize(precompiled), NULL, &device->aa_ps)))
+        {
+            WARN("Failed to create the coverage pixel shader.\n");
+            device->aa_ps = NULL;
+        }
+        rs_desc.MultisampleEnable = TRUE;
+        if (FAILED(ID3D11Device1_CreateRasterizerState(d3d_device, &rs_desc, &device->aa_rs)))
+        {
+            WARN("Failed to create the coverage rasteriser state.\n");
+            device->aa_rs = NULL;
+        }
     }
     device->shared_ready = true;
 
@@ -7551,6 +8084,8 @@ static ULONG WINAPI d2d_device_Release(ID2D1Device6 *iface)
         }
         if (device->precompiled_shape_ps)
             ID3D10Blob_Release(device->precompiled_shape_ps);
+        if (device->precompiled_coverage_ps)
+            ID3D10Blob_Release(device->precompiled_coverage_ps);
         d2d_device_release_shared_resources(device);
         free(device);
     }
