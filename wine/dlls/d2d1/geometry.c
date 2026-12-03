@@ -2570,6 +2570,13 @@ static BOOL d2d_geometry_outline_add_join(struct d2d_geometry *geometry,
     f = &geometry->outline.faces[geometry->outline.face_count];
 
     ccw = d2d_point_ccw(&origin, prev, next);
+    /* prev points back along the path and next forward, so collinear ones
+     * that point apart meet in a straight line, which needs no join. Only a
+     * path that turns back on itself gets the spike below; a straight join
+     * given one drew it 25 units along the path, a spur off any curve, and
+     * the pieces a cubic Bézier is split into always meet straight. */
+    if (ccw == 0.0f && prev->x * next->x + prev->y * next->y < 0.0f)
+        return TRUE;
     if (ccw == 0.0f)
     {
         d2d_outline_vertex_set(&v[0], p0->x, p0->y, -prev->x, -prev->y, -prev->x, -prev->y);
