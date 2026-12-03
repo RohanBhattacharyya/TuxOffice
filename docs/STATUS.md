@@ -28,6 +28,49 @@ crash in `PrefetchAxis::Add`, and cross-app stress testing is in progress.
 
 ## Changes in this session
 
+- **Charts and shapes antialiased** (Excel's chart lines looked heavier than in
+  Office). Checked against Office's own PDF and PNG export of the same
+  workbook: Wine drew all Direct2D geometry with one sample a pixel, where
+  Direct2D's default (`D2D1_ANTIALIAS_MODE_PER_PRIMITIVE`) shades each pixel by
+  how much the shape covers. So a 2.25 pt chart line filled 4 whole pixel rows
+  with stairs along every slope, and a 0.75 pt gridline a whole row. Geometry
+  is now drawn into an 8-sample coverage mask and the brush painted through it.
+  Pixel-aligned rectangles skip the mask, and `ALIASED` mode is unchanged.
+  The lines stay about 4 pixels wide at 125%, as in Office's own PNG export:
+  Office rounds chart stroke widths to whole device pixels itself (3.75 to 4,
+  1.25 to 1).
+  Two shape errors found on the way:
+  - Each cubic Bézier was drawn as one quadratic, which can't keep both end
+    tangents. An ellipse (4 cubics) came to points at its ends, with rows up
+    to 3.6 px off, filled and stroked. Cubics are now split into up to 4
+    quadratics, to within a thousandth of the curve's size.
+  - Stroking a straight join (three points in a line, or the pieces of a
+    split curve) drew a 25-unit spur along the path, meant for a path that
+    turns back on itself.
+
+  `tests/d2d-antialias.c`: 13 checks, all pass; 0.1.41 fails 9 of them.
+  d2d-effects, d2d-shared-context (500 frames, none wrong), d2d-source-rect
+  and office-suite (Word 11, Excel 17, PowerPoint 8) pass. PowerPoint shapes
+  match its PDF export. Wine's own d2d1 tests give the same failures and
+  todos as on 0.1.41. Their windowed tests sometimes stall waiting for a
+  present in the nested session, on both builds; `test_dc_target` did on
+  0.1.41 and was left out.
+  Cost: 400 antialiased lines and ellipses, about 10 ms a frame against
+  5-7 ms (about 13 µs a shape). Building a filled path of 400 cubics: 19 ms
+  against 9. The fill's crossing and overlap searches now skip pairs of
+  segments whose boxes are apart, without which the split cubics took 428 ms.
+
+- **Open: Excel's sheet slightly stretched.** At 125%, KWin rounds a
+  subsurface's position and size separately, so a size 2 device pixels over a
+  multiple of 5 can't be shown exactly. Excel's sheet (a GPU child 1302 px
+  tall at y 270) is shown 1303 px tall, stretched by 1/1302, so cell
+  gridlines and chart lines blur more towards the bottom. Cropping to 1302
+  instead left 1-pixel seams at rows 222, 269, 1571 and 1572. A fix probably
+  needs the GPU child's swapchain a pixel larger, filled from its edge, and
+  shown 1:1. The ribbon (222 px) has an unreachable size too. Separately,
+  some ribbon label surfaces sit at half-pixel x positions (307.5, 412.5,
+  1532.5), which may blur them.
+
 - **Office's frame at every window size** (the 1-pixel frame still went
   missing on the right or at the bottom at some sizes). At 125%, a GPU
   child's size can't leave 2 device pixels over a multiple of 5, so at one
