@@ -59,8 +59,8 @@ struct connection
     ConnectModeEnum           mode;
     CursorLocationEnum        location;
     IUnknown                 *session;
-    IDBInitialize            *dso;
-    BOOL                      wrapped_dso; /* its owner initialized it and will uninitialize it */
+    IUnknown                 *dso;
+    BOOL                      wrapped_dso;
     struct connection_point   cp_connev;
 };
 
@@ -97,6 +97,23 @@ static ULONG WINAPI connection_AddRef( _Connection *iface )
     return refs;
 }
 
+static void connection_release_provider( struct connection *connection )
+{
+    if (connection->session)
+    {
+        IUnknown_Release( connection->session );
+        connection->session = NULL;
+    }
+    if (connection->dso)
+    {
+        if (!connection->wrapped_dso)
+            IDBInitialize_Uninitialize( (IDBInitialize *)connection->dso );
+        IUnknown_Release( connection->dso );
+        connection->dso = NULL;
+    }
+    connection->wrapped_dso = FALSE;
+}
+
 static ULONG WINAPI connection_Release( _Connection *iface )
 {
     struct connection *connection = impl_from_Connection( iface );
@@ -111,12 +128,7 @@ static ULONG WINAPI connection_Release( _Connection *iface )
             if (connection->cp_connev.sinks[i])
                 IUnknown_Release( connection->cp_connev.sinks[i] );
         }
-        if (connection->session) IUnknown_Release( connection->session );
-        if (connection->dso)
-        {
-            if (!connection->wrapped_dso) IDBInitialize_Uninitialize( connection->dso );
-            IDBInitialize_Release( connection->dso );
-        }
+        connection_release_provider( connection );
         free( connection->cp_connev.sinks );
         free( connection->provider );
         free( connection->datasource );
@@ -296,19 +308,7 @@ static HRESULT WINAPI connection_Close( _Connection *iface )
 
     if (connection->state == adStateClosed) return MAKE_ADO_HRESULT( adErrObjectClosed );
 
-    if (connection->session)
-    {
-        IUnknown_Release( connection->session );
-        connection->session = NULL;
-    }
-    if (connection->dso)
-    {
-        if (!connection->wrapped_dso) IDBInitialize_Uninitialize( connection->dso );
-        IDBInitialize_Release( connection->dso );
-        connection->dso = NULL;
-    }
-    connection->wrapped_dso = FALSE;
-
+    connection_release_provider( connection );
     connection->state = adStateClosed;
     return S_OK;
 }
@@ -324,7 +324,7 @@ static HRESULT WINAPI connection_Execute( _Connection *iface, BSTR command, VARI
 
     FIXME( "%p, %s, %p, 0x%08lx, %p Semi-stub\n", iface, debugstr_w(command), records_affected, options, record_set );
 
-    if (connection->state == adStateClosed) return MAKE_ADO_HRESULT( adErrObjectClosed );
+    if (!connection->session) return MAKE_ADO_HRESULT( adErrObjectClosed );
 
     hr = Recordset_create( (void**)&recordset);
     if (FAILED(hr))
@@ -393,6 +393,7 @@ static HRESULT WINAPI connection_Open( _Connection *iface, BSTR connect_str, BST
     IDBProperties *props;
     IDataInitialize *datainit;
     IDBCreateSession *session = NULL;
+    IDBInitialize *dso = NULL;
     HRESULT hr;
 
     TRACE( "%p, %s, %s, %p, %08lx\n", iface, debugstr_w(connect_str), debugstr_w(userid), password, options );
@@ -402,17 +403,19 @@ static HRESULT WINAPI connection_Open( _Connection *iface, BSTR connect_str, BST
 
     if ((hr = CoCreateInstance( &CLSID_MSDAINITIALIZE, NULL, CLSCTX_INPROC_SERVER, &IID_IDataInitialize,
                                 (void **)&datainit )) != S_OK) return hr;
-    if ((hr = IDataInitialize_GetDataSource( datainit, NULL, CLSCTX_INPROC_SERVER, connect_str, &IID_IDBInitialize,
-                                             (IUnknown **)&connection->dso )) != S_OK) goto done;
-    if ((hr = IDBInitialize_QueryInterface( connection->dso, &IID_IDBProperties, (void **)&props )) != S_OK) goto done;
+    hr = IDataInitialize_GetDataSource( datainit, NULL, CLSCTX_INPROC_SERVER, connect_str, &IID_IDBInitialize,
+                                       (IUnknown **)&dso );
+    connection->dso = (IUnknown *)dso;
+    if (hr != S_OK) goto done;
+    if ((hr = IDBInitialize_QueryInterface( dso, &IID_IDBProperties, (void **)&props )) != S_OK) goto done;
     IDBProperties_Release( props );
 
     /* TODO - Update username/password if required. */
     if ((userid && *userid) || (password && *password))
         FIXME("Username/password parameters currently not supported\n");
 
-    if ((hr = IDBInitialize_Initialize( connection->dso )) != S_OK) goto done;
-    if ((hr = IDBInitialize_QueryInterface( connection->dso, &IID_IDBCreateSession, (void **)&session )) != S_OK) goto done;
+    if ((hr = IDBInitialize_Initialize( dso )) != S_OK) goto done;
+    if ((hr = IDBInitialize_QueryInterface( dso, &IID_IDBCreateSession, (void **)&session )) != S_OK) goto done;
     if ((hr = IDBCreateSession_CreateSession( session, NULL, &IID_IUnknown, &connection->session )) == S_OK)
     {
         connection->state = adStateOpen;
@@ -420,19 +423,7 @@ static HRESULT WINAPI connection_Open( _Connection *iface, BSTR connect_str, BST
     IDBCreateSession_Release( session );
 
 done:
-    if (hr != S_OK)
-    {
-        if(connection->session)
-            IUnknown_Release( connection->session );
-        connection->session = NULL;
-
-        if (connection->dso)
-        {
-            IDBInitialize_Uninitialize( connection->dso );
-            IDBInitialize_Release( connection->dso );
-        }
-        connection->dso = NULL;
-    }
+    if (hr != S_OK) connection_release_provider( connection );
 
     IDataInitialize_Release( datainit );
 
@@ -574,6 +565,7 @@ static HRESULT WINAPI connection_OpenSchema( _Connection *iface, SchemaEnum sche
            debugstr_variant(&schema_id), record_set );
 
     if (connection->state == adStateClosed) return MAKE_ADO_HRESULT( adErrObjectClosed );
+    if (!connection->session) return MAKE_ADO_HRESULT( adErrFeatureNotAvailable );
     if (V_VT(&schema_id) != VT_ERROR || V_ERROR(&schema_id) != DISP_E_PARAMNOTFOUND)
     {
         FIXME( "schema_id = %s\n", debugstr_variant(&schema_id) );
@@ -944,7 +936,14 @@ static HRESULT WINAPI adoconstruct_get_DSO(ADOConnectionConstruction15 *iface, I
 
     *dso = NULL;
     if (connection->dso)
-        IDBInitialize_QueryInterface( connection->dso, &IID_IUnknown, (void**)dso );
+    {
+        if (connection->wrapped_dso)
+        {
+            IUnknown_AddRef( connection->dso );
+            *dso = connection->dso;
+        }
+        else IUnknown_QueryInterface( connection->dso, &IID_IUnknown, (void **)dso );
+    }
 
     return S_OK;
 }
@@ -964,22 +963,16 @@ static HRESULT WINAPI adoconstruct_WrapDSOandSession(ADOConnectionConstruction15
         IUnknown *session)
 {
     struct connection *connection = impl_from_ADOConnectionConstruction15( iface );
-    IDBInitialize *initialize = NULL;
-    HRESULT hr;
 
     TRACE("%p, %p, %p\n", connection, dso, session);
 
-    if (connection->state == adStateOpen) return MAKE_ADO_HRESULT( adErrObjectOpen );
-    if (dso && FAILED(hr = IUnknown_QueryInterface( dso, &IID_IDBInitialize, (void **)&initialize )))
-        return hr;
+    if (connection->state == adStateOpen) return E_ACCESSDENIED;
 
-    if (connection->dso) IDBInitialize_Release( connection->dso );
-    connection->dso = initialize;
-    connection->wrapped_dso = initialize != NULL;
-    if (connection->session) IUnknown_Release( connection->session );
+    /* The caller transfers one reference to each supplied object. */
+    connection->dso = dso;
+    connection->wrapped_dso = TRUE;
     connection->session = session;
-    if (session) IUnknown_AddRef( session );
-    connection->state = session ? adStateOpen : adStateClosed;
+    connection->state = adStateOpen;
     return S_OK;
 }
 

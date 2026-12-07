@@ -25,5 +25,8 @@ HRESULT create_dslocator(IUnknown *outer, void **obj);
 
 HRESULT get_data_source(IUnknown *outer, DWORD clsctx, LPCOLESTR initstring, REFIID riid,
     IUnknown **datasource);
+HRESULT create_service_data_source(REFCLSID provider, IUnknown *outer, DWORD context, REFIID iid, IUnknown **source);
+void free_dbpropset(ULONG count, DBPROPSET *propset);
+void free_dbpropinfoset(ULONG count, DBPROPINFOSET *propinfoset);
 
 extern HINSTANCE instance;

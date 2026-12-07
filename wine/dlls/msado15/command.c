@@ -452,11 +452,185 @@ static HRESULT WINAPI command_put_Prepared( _Command *iface, VARIANT_BOOL prepar
     return E_NOTIMPL;
 }
 
+HRESULT create_text_command( IUnknown *session, BSTR text, ICommandText **command_text )
+{
+    IDBCreateCommand *create_command;
+    IUnknown *command;
+    HRESULT hr;
+
+    if (FAILED(hr = IUnknown_QueryInterface( session, &IID_IDBCreateCommand, (void **)&create_command )))
+        return hr;
+    hr = IDBCreateCommand_CreateCommand( create_command, NULL, &IID_IUnknown, &command );
+    IDBCreateCommand_Release( create_command );
+    if (FAILED(hr)) return hr;
+
+    hr = IUnknown_QueryInterface( command, &IID_ICommandText, (void **)command_text );
+    IUnknown_Release( command );
+    if (FAILED(hr)) return hr;
+
+    if (FAILED(hr = ICommandText_SetCommandText( *command_text, &DBGUID_DEFAULT, text )))
+        ICommandText_Release( *command_text );
+    return hr;
+}
+
+struct rowset_aggregate
+{
+    IUnknown IUnknown_iface;
+    LONG refs;
+    IUnknown *inner;
+};
+
+static HRESULT WINAPI rowset_aggregate_QueryInterface( IUnknown *iface, REFIID iid, void **out )
+{
+    struct rowset_aggregate *aggregate = CONTAINING_RECORD( iface, struct rowset_aggregate, IUnknown_iface );
+
+    if (!out) return E_POINTER;
+    if (IsEqualIID( iid, &IID_IUnknown ))
+    {
+        IUnknown_AddRef( iface );
+        *out = iface;
+        return S_OK;
+    }
+    if (aggregate->inner) return IUnknown_QueryInterface( aggregate->inner, iid, out );
+    *out = NULL;
+    return E_NOINTERFACE;
+}
+
+static ULONG WINAPI rowset_aggregate_AddRef( IUnknown *iface )
+{
+    struct rowset_aggregate *aggregate = CONTAINING_RECORD( iface, struct rowset_aggregate, IUnknown_iface );
+
+    return InterlockedIncrement( &aggregate->refs );
+}
+
+static ULONG WINAPI rowset_aggregate_Release( IUnknown *iface )
+{
+    struct rowset_aggregate *aggregate = CONTAINING_RECORD( iface, struct rowset_aggregate, IUnknown_iface );
+    ULONG refs = InterlockedDecrement( &aggregate->refs );
+
+    if (!refs)
+    {
+        if (aggregate->inner) IUnknown_Release( aggregate->inner );
+        free( aggregate );
+    }
+    return refs;
+}
+
+static const IUnknownVtbl rowset_aggregate_vtbl =
+{
+    rowset_aggregate_QueryInterface,
+    rowset_aggregate_AddRef,
+    rowset_aggregate_Release,
+};
+
+static HRESULT execute_text_command( ICommandText *command, DBROWCOUNT *affected, IUnknown **rowset )
+{
+    static const IID null_iid;
+    struct rowset_aggregate *aggregate;
+    HRESULT hr;
+
+    if (!rowset) return ICommandText_Execute( command, NULL, &null_iid, NULL, affected, NULL );
+
+    if (!(aggregate = calloc( 1, sizeof(*aggregate) ))) return E_OUTOFMEMORY;
+    aggregate->IUnknown_iface.lpVtbl = &rowset_aggregate_vtbl;
+    aggregate->refs = 1;
+    /* Providers can delegate rowset interface identity and lifetime to this outer. */
+    hr = ICommandText_Execute( command, &aggregate->IUnknown_iface, &IID_IUnknown,
+                               NULL, affected, &aggregate->inner );
+    if (SUCCEEDED(hr) && aggregate->inner)
+    {
+        *rowset = &aggregate->IUnknown_iface;
+        return hr;
+    }
+    IUnknown_Release( &aggregate->IUnknown_iface );
+    if (hr == CLASS_E_NOAGGREGATION)
+        return ICommandText_Execute( command, NULL, &IID_IRowset, NULL, affected, rowset );
+    return hr;
+}
+
 static HRESULT WINAPI command_Execute( _Command *iface, VARIANT *affected, VARIANT *parameters,
                                        LONG options, _Recordset **recordset )
 {
-    FIXME( "%p, %p, %p, %ld, %p\n", iface, affected, parameters, options, recordset );
-    return E_NOTIMPL;
+    struct command *command = impl_from_Command( iface );
+    ADOConnectionConstruction15 *construction;
+    IUnknown *session, *rowset = NULL;
+    CursorLocationEnum location;
+    ICommandText *command_text;
+    DBROWCOUNT rows = -1;
+    CommandTypeEnum type;
+    _Recordset *result = NULL;
+    BOOL no_records;
+    HRESULT hr;
+
+    TRACE( "%p, %p, %p, %#lx, %p\n", command, affected, parameters, options, recordset );
+
+    if (recordset) *recordset = NULL;
+    if (!command->connection) return MAKE_ADO_HRESULT( adErrInvalidConnection );
+
+    if (options == adOptionUnspecified) options = 0;
+    type = options & (adCmdText | adCmdUnknown);
+    if (!type) type = command->type;
+    if ((options & ~(adCmdText | adCmdUnknown | adExecuteNoRecords)) ||
+        (type != adCmdText && type != adCmdUnknown && type != adCmdUnspecified) ||
+        !list_empty( &command->parameters ) ||
+        (parameters && V_VT(parameters) != VT_EMPTY &&
+         (V_VT(parameters) != VT_ERROR || V_ERROR(parameters) != DISP_E_PARAMNOTFOUND)))
+    {
+        FIXME( "Unsupported command type %u, options %#lx or parameters %s.\n",
+               type, options, parameters ? debugstr_variant(parameters) : "(null)" );
+        return E_NOTIMPL;
+    }
+    no_records = !!(options & adExecuteNoRecords) || !recordset;
+
+    hr = _Connection_QueryInterface( command->connection, &IID_ADOConnectionConstruction15, (void **)&construction );
+    if (FAILED(hr)) return hr;
+    hr = ADOConnectionConstruction15_get_Session( construction, &session );
+    ADOConnectionConstruction15_Release( construction );
+    if (FAILED(hr)) return hr;
+    if (!session) return MAKE_ADO_HRESULT( adErrInvalidConnection );
+
+    hr = create_text_command( session, command->text, &command_text );
+    IUnknown_Release( session );
+    if (FAILED(hr)) return hr;
+
+    if (!no_records)
+    {
+        if (SUCCEEDED(hr = Recordset_create( (void **)&result )))
+        {
+            if (SUCCEEDED(_Connection_get_CursorLocation( command->connection, &location )))
+                _Recordset_put_CursorLocation( result, location );
+            hr = _Recordset_putref_ActiveConnection( result, (IDispatch *)command->connection );
+        }
+    }
+    if (SUCCEEDED(hr)) hr = execute_text_command( command_text, &rows, no_records ? NULL : &rowset );
+    ICommandText_Release( command_text );
+
+    if (rowset)
+    {
+        ADORecordsetConstruction *recordset_construction;
+
+        if (SUCCEEDED(hr) &&
+            SUCCEEDED(hr = _Recordset_QueryInterface( result, &IID_ADORecordsetConstruction,
+                                                      (void **)&recordset_construction )))
+        {
+            hr = ADORecordsetConstruction_put_Rowset( recordset_construction, rowset );
+            ADORecordsetConstruction_Release( recordset_construction );
+        }
+        IUnknown_Release( rowset );
+    }
+    if (FAILED(hr))
+    {
+        if (result) _Recordset_Release( result );
+        return hr;
+    }
+    if (recordset) *recordset = result;
+
+    if (affected)
+    {
+        V_VT(affected) = VT_I4;
+        V_I4(affected) = rows;
+    }
+    return S_OK;
 }
 
 static HRESULT WINAPI parameter_QueryInterface(_Parameter *iface, REFIID riid, void **obj)

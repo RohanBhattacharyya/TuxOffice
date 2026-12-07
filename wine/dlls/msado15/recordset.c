@@ -2577,13 +2577,11 @@ static inline void set_bool_prop(DBPROP *prop, DBPROPID id, BOOL b)
 static HRESULT get_rowset(struct recordset *recordset, IUnknown *session, BSTR source, IUnknown **rowset)
 {
     ICommandProperties *command_properties;
-    IDBCreateCommand *create_command;
     ICommandText *command_text;
     IOpenRowset *openrowset;
     DBROWCOUNT affected;
     DBPROPSET propset;
     DBPROP props[10];
-    ICommand *cmd;
     DBID table;
     HRESULT hr;
 
@@ -2620,30 +2618,10 @@ static HRESULT get_rowset(struct recordset *recordset, IUnknown *session, BSTR s
         return hr;
     }
 
-    hr = IOpenRowset_QueryInterface(openrowset, &IID_IDBCreateCommand, (void**)&create_command);
+    hr = create_text_command((IUnknown *)openrowset, source, &command_text);
     IOpenRowset_Release(openrowset);
     if (FAILED(hr))
         return hr;
-
-    hr = IDBCreateCommand_CreateCommand(create_command, NULL, &IID_IUnknown, (IUnknown **)&cmd);
-    IDBCreateCommand_Release(create_command);
-    if (FAILED(hr))
-        return hr;
-
-    hr = ICommand_QueryInterface(cmd, &IID_ICommandText, (void**)&command_text);
-    ICommand_Release(cmd);
-    if (FAILED(hr))
-    {
-        FIXME("Currently only ICommandText interface is support\n");
-        return hr;
-    }
-
-    hr = ICommandText_SetCommandText(command_text, &DBGUID_DEFAULT, source);
-    if (FAILED(hr))
-    {
-        ICommandText_Release(command_text);
-        return hr;
-    }
 
     /* The rowset of a query takes its cursor from the command. A provider may
      * not offer all of these, which is not an error. */
@@ -2753,6 +2731,8 @@ static HRESULT recordset_open_values( _Recordset *iface, VARIANT source, VARIANT
     ADOConnectionConstruction15_Release(construct);
     if (FAILED(hr))
         return E_FAIL;
+    if (!session)
+        return MAKE_ADO_HRESULT( adErrInvalidConnection );
 
     hr = get_rowset(recordset, session, V_BSTR(&source), &rowset);
     IUnknown_Release(session);

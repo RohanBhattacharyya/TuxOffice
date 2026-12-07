@@ -25,6 +25,9 @@ Check "create Access", Not app Is Nothing
 app.Visible = True
 app.NewCurrentDatabase path
 Check "create database", fs.FileExists(path)
+app.CurrentDb.Execute "CREATE TABLE CommandItems (Quantity LONG NOT NULL)"
+app.CurrentDb.Execute "INSERT INTO CommandItems VALUES (42)"
+Check "create command fixture", True
 Set project = app.VBE.ActiveVBProject
 project.References.AddFromGuid "{B691E011-1797-432E-907A-4D8C69339129}", 6, 1
 Check "reference ADO 6.1", True
@@ -55,6 +58,27 @@ code = Join(Array( _
   "stream.Position = 0", _
   "ExerciseAdo61 = ExerciseAdo61 & ""|"" & stream.ReadText", _
   "stream.Close", _
+  "End Function", _
+  "Public Function ExerciseAdoCommand() As String", _
+  "Dim cmd As New ADODB.Command, rs As ADODB.Recordset, affected As Variant", _
+  "On Error GoTo CommandError", _
+  "Set cmd.ActiveConnection = CurrentProject.Connection", _
+  "cmd.CommandText = ""SELECT Quantity FROM CommandItems""", _
+  "Set rs = cmd.Execute", _
+  "ExerciseAdoCommand = CStr(rs.Fields(0).Value) & ""|"" & CStr(rs.CursorType)", _
+  "rs.Close", _
+  "cmd.CommandText = ""UPDATE CommandItems SET Quantity = 7""", _
+  "Set rs = cmd.Execute(affected, , adCmdText Or adExecuteNoRecords)", _
+  "ExerciseAdoCommand = ExerciseAdoCommand & ""|"" & CStr(affected) & ""|"" & CStr(rs Is Nothing)", _
+  "cmd.CommandText = ""SELECT Quantity FROM CommandItems""", _
+  "Set rs = cmd.Execute(affected, , adCmdText Or adExecuteNoRecords)", _
+  "ExerciseAdoCommand = ExerciseAdoCommand & ""|"" & CStr(rs Is Nothing)", _
+  "Set rs = cmd.Execute", _
+  "ExerciseAdoCommand = ExerciseAdoCommand & ""|"" & CStr(rs.Fields(0).Value)", _
+  "rs.Close", _
+  "Exit Function", _
+  "CommandError:", _
+  "ExerciseAdoCommand = CStr(Err.Number) & "" "" & Err.Description", _
   "End Function"), vbCrLf)
 module.CodeModule.AddFromString code
 Check "insert typed ADO macro", module.CodeModule.CountOfLines > 20
@@ -63,6 +87,8 @@ Check "save typed ADO macro", True
 result = app.Run("ExerciseAdo61")
 Check "early-bound recordset, command and stream (length " & Len(result) & ")", _
   result = "0|1|42|1|ADO 6.1 text" And Len(result) = Len("0|1|42|1|ADO 6.1 text")
+result = app.Run("ExerciseAdoCommand")
+Check "command execute, affected rows and reuse (returned " & result & ")", result = "42|0|1|True|True|7"
 app.CloseCurrentDatabase
 app.Quit 2
 Check "close Access", True

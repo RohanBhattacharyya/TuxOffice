@@ -1053,21 +1053,25 @@ void CDECL __std_exception_destroy(struct __std_exception_data *data)
 }
 
 /*********************************************************************
- *  __current_exception (UCRTBASE.@)
- */
-void** CDECL __current_exception(void)
-{
-    TRACE("()\n");
-    return (void**)&msvcrt_get_thread_data()->exc_record;
-}
-
-/*********************************************************************
  *  __current_exception_context (UCRTBASE.@)
  */
 void** CDECL __current_exception_context(void)
 {
     TRACE("()\n");
     return (void**)&msvcrt_get_thread_data()->ctx_record;
+}
+
+#endif /* _MSVCR_VER >= 140 */
+
+#if _MSVCR_VER >= 140 || (defined(__x86_64__) && !_MSVCR_VER)
+
+/*********************************************************************
+ *  __current_exception (UCRTBASE.@)
+ */
+void** CDECL __current_exception(void)
+{
+    TRACE("()\n");
+    return (void**)&msvcrt_get_thread_data()->exc_record;
 }
 
 /*********************************************************************
@@ -1079,7 +1083,7 @@ int* CDECL __processing_throw(void)
     return &msvcrt_get_thread_data()->processing_throw;
 }
 
-#endif /* _MSVCR_VER>=140 */
+#endif
 
 #ifndef __i386__
 #define DUMP_SCOPE_TABLE(base,table) do { \

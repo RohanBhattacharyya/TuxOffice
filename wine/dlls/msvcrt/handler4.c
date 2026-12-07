@@ -20,7 +20,8 @@
 
 #include <corecrt.h>
 
-#if defined(__x86_64__) && _MSVCR_VER>=140
+/* Modern Windows system DLLs can import the x64 handler from msvcrt.dll. */
+#if defined(__x86_64__) && (!_MSVCR_VER || _MSVCR_VER >= 140)
 
 #include <stdarg.h>
 #include <stdlib.h>

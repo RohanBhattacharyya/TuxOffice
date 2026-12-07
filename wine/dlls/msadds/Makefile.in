@@ -1,0 +1,8 @@
+MODULE    = msadds.dll
+IMPORTS   = uuid ole32
+
+EXTRADLLFLAGS = -Wb,--prefer-native
+
+SOURCES = \
+	datasource.c \
+	msadds_classes.idl

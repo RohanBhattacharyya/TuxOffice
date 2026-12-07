@@ -11,4 +11,5 @@ SOURCES = \
 	oledb32_classes.idl \
 	oledb32_typelib.idl \
 	rowpos.c \
+	services.c \
 	version.rc

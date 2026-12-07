@@ -1,7 +1,8 @@
 /* SPDX-License-Identifier: LGPL-2.1-or-later */
 /* An in-process OLE DB fixture checks ADO provider/session lifetime without a
  * database driver. Covers Close, releasing an open connection, failed Open,
- * and releasing the last connection owner through a recordset.
+ * releasing the last connection owner through a recordset, and adopting a
+ * caller's provider and session through WrapDSOandSession.
  * CoRegisterClassObject overrides MSDASQL only inside this process; no registry
  * or system provider is changed.
  * Build: winegcc -b x86_64-windows -mconsole -o ado-lifetime.exe ado-lifetime.c
@@ -145,6 +146,97 @@ static HRESULT WINAPI factory_lock(IClassFactory *i, BOOL lock)
 static IClassFactoryVtbl factory_vtbl = {factory_qi, factory_addref, factory_release, factory_create,
                                          factory_lock};
 static IClassFactory factory = {&factory_vtbl};
+
+static int test_wrapped_connections(void)
+{
+    static const struct
+    {
+        const char *name;
+        BOOL dso, session, close;
+    } cases[] =
+    {
+        {"wrap and release", TRUE, TRUE, FALSE},
+        {"wrap and Close", TRUE, TRUE, TRUE},
+        {"wrap data source only", TRUE, FALSE, TRUE},
+        {"wrap session only", FALSE, TRUE, TRUE},
+        {"wrap without a provider", FALSE, FALSE, TRUE},
+    };
+    int failures = 0;
+
+    for (unsigned int i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i)
+    {
+        IUnknown *dso_in = cases[i].dso ? (IUnknown *)&props : NULL;
+        IUnknown *session_in = cases[i].session ? &session : NULL;
+        IUnknown *dso_out = NULL, *session_out = NULL;
+        ADOConnectionConstruction15 *construct;
+        _Connection *connection;
+        LONG state = -1;
+        BOOL passed;
+        HRESULT hr;
+
+        refs = cases[i].dso;
+        session_refs = cases[i].session;
+        initialized = uninitialized = 0;
+        hr = CoCreateInstance(&CLSID_Connection, NULL, CLSCTX_INPROC_SERVER, &IID__Connection,
+                              (void **)&connection);
+        if (FAILED(hr))
+        {
+            printf("FAIL create wrapped connection %#lx\n", hr);
+            return failures + 1;
+        }
+        hr = _Connection_QueryInterface(connection, &IID_ADOConnectionConstruction15, (void **)&construct);
+        if (FAILED(hr))
+        {
+            printf("FAIL get ADOConnectionConstruction15 %#lx\n", hr);
+            _Connection_Release(connection);
+            return failures + 1;
+        }
+
+        hr = ADOConnectionConstruction15_WrapDSOandSession(construct, dso_in, session_in);
+        passed = hr == S_OK && refs == cases[i].dso && session_refs == cases[i].session;
+        hr = _Connection_get_State(connection, &state);
+        passed = passed && hr == S_OK && state == adStateOpen;
+        hr = ADOConnectionConstruction15_WrapDSOandSession(construct, NULL, NULL);
+        passed = passed && hr == E_ACCESSDENIED;
+        hr = ADOConnectionConstruction15_get_DSO(construct, &dso_out);
+        passed = passed && hr == S_OK && dso_out == dso_in && refs == 2 * cases[i].dso;
+        if (dso_out) IUnknown_Release(dso_out);
+        hr = ADOConnectionConstruction15_get_Session(construct, &session_out);
+        passed = passed && hr == S_OK && session_out == session_in && session_refs == 2 * cases[i].session;
+        if (session_out) IUnknown_Release(session_out);
+
+        if (!session_in)
+        {
+            BSTR command = SysAllocString(L"SELECT 1");
+            _Recordset *recordset = NULL;
+            VARIANT missing;
+
+            V_VT(&missing) = VT_ERROR;
+            V_ERROR(&missing) = DISP_E_PARAMNOTFOUND;
+            hr = _Connection_OpenSchema(connection, adSchemaTables, missing, missing, &recordset);
+            passed = passed && hr == MAKE_HRESULT(SEVERITY_ERROR, FACILITY_CONTROL, adErrFeatureNotAvailable);
+            if (recordset) _Recordset_Release(recordset);
+            recordset = NULL;
+            hr = _Connection_Execute(connection, command, NULL, adCmdText, &recordset);
+            passed = passed && hr == MAKE_HRESULT(SEVERITY_ERROR, FACILITY_CONTROL, adErrObjectClosed);
+            if (recordset) _Recordset_Release(recordset);
+            SysFreeString(command);
+        }
+        if (cases[i].close)
+        {
+            hr = _Connection_Close(connection);
+            passed = passed && hr == S_OK && !refs && !session_refs;
+        }
+        ADOConnectionConstruction15_Release(construct);
+        if (_Connection_Release(connection)) passed = FALSE;
+        passed = passed && !refs && !session_refs && !initialized && !uninitialized;
+        printf("%s %s: provider_refs=%ld session_refs=%ld init=%ld uninit=%ld\n",
+               passed ? "PASS" : "FAIL", cases[i].name, refs, session_refs, initialized, uninitialized);
+        failures += !passed;
+    }
+    return failures;
+}
+
 int main(void)
 {
     static const char *names[] = {"explicit Close", "release open connection", "failed Open",
@@ -213,6 +305,7 @@ int main(void)
         failures += !passed;
     }
     CoRevokeClassObject(cookie);
+    failures += test_wrapped_connections();
     CoUninitialize();
     printf("RESULT ado-lifetime failed=%d\n", failures);
     return failures != 0;

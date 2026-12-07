@@ -1265,7 +1265,7 @@ static HRESULT WINAPI command_Execute(ICommandText *iface, IUnknown *outer, REFI
 
     if (rowset)
         *rowset = NULL;
-    if (!wcsnicmp( command->query, L"select ", 7 ))
+    if (rowset && !wcsnicmp( command->query, L"select ", 7 ))
     {
         msrowset = malloc(sizeof(*msrowset));
         if (!msrowset)

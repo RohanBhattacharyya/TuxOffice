@@ -27,6 +27,12 @@ Function SizeOf(path)
   If Exists(path) Then SizeOf = CreateObject("Scripting.FileSystemObject").GetFile(path).Size
 End Function
 
+Function ReadText(path)
+  Dim file : Set file = CreateObject("Scripting.FileSystemObject").OpenTextFile(path)
+  ReadText = file.ReadAll
+  file.Close
+End Function
+
 Function Scalar(sql)
   Dim r : Set r = db.OpenRecordset(sql)
   Scalar = r.Fields(0).Value
@@ -205,10 +211,35 @@ app.DoCmd.TransferSpreadsheet 1, 10, "Items", xlsx, True
 checked = Empty : checked = (SizeOf(xlsx) > 1000) : Check "export xlsx", checked
 app.DoCmd.TransferText 2, , "Items", txt, True
 checked = Empty : checked = (SizeOf(txt) > 1000) : Check "export text", checked
-Dim xml : xml = dir & "\access-export.xml"
+Dim xml, xmlSchema, xmlText, xmlRow, rowStart
+xml = dir & "\access-export.xml" : xmlSchema = dir & "\access-export.xsd"
+Remove xml : Remove xmlSchema
+app.ExportXML 0, "Items", xml, xmlSchema
+checked = False
+If Err.Number = 0 Then
+  xmlText = ReadText(xml)
+  ' The export sees the 1,500 remaining rows plus the row inserted by ADO.
+  checked = (UBound(Split(xmlText, "<Items>")) = 1501) And SizeOf(xmlSchema) > 0
+  rowStart = InStr(xmlText, "<Id>7</Id>")
+  If checked And rowStart > 0 Then
+    xmlRow = Mid(xmlText, rowStart, InStr(rowStart, xmlText, "</Items>") - rowStart)
+    checked = InStr(xmlRow, "<Name>Item 7</Name>") > 0 And InStr(xmlRow, "<Qty>14</Qty>") > 0 And _
+      InStr(xmlRow, "<Price>10.5</Price>") > 0 And InStr(xmlRow, "<Remark>Long text field for row 7</Remark>") > 0
+  Else
+    checked = False
+  End If
+End If
+Check "export xml table", checked
+
+xml = dir & "\access-query.xml"
 Remove xml
-app.ExportXML 0, "Items", xml
-checked = Empty : checked = (SizeOf(xml) > 1000) : Check "export xml", checked
+app.ExportXML 1, "BigItems", xml
+checked = False
+If Err.Number = 0 Then
+  xmlText = ReadText(xml)
+  checked = (UBound(Split(xmlText, "<BigItems>")) = 500) And InStr(xmlText, "<Name>Item 1500</Name>") > 0
+End If
+Check "export xml query", checked
 
 ' Import back into a new table through the Excel engine
 app.DoCmd.TransferSpreadsheet 0, 10, "Imported", xlsx, True
@@ -229,10 +260,10 @@ Dim compacted : compacted = dir & "\access-compact.accdb"
 Remove compacted
 app.DBEngine.CompactDatabase dbPath, compacted
 checked = Empty : checked = (SizeOf(compacted) > 1000) : Check "compact", checked
-app.OpenCurrentDatabase dbPath
+app.OpenCurrentDatabase compacted
 Set db = app.CurrentDb
-checked = Empty : checked = (Scalar("SELECT COUNT(*) FROM Items") >= 1500) : Check "reopen", checked
-checked = Empty : checked = (app.CurrentProject.AllForms.Count = 1) : Check "reopen form exists", checked
+checked = Empty : checked = (Scalar("SELECT COUNT(*) FROM Items") >= 1500) : Check "compacted rows", checked
+checked = Empty : checked = (app.CurrentProject.AllForms.Count = 1) : Check "compacted form exists", checked
 app.CloseCurrentDatabase
 app.Quit
 checked = Empty : checked = (Err.Number = 0) : Check "quit", checked

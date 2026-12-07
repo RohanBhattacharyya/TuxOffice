@@ -285,7 +285,7 @@ static ULONG WINAPI datainit_Release(IDataInitialize *iface)
     return ref;
 }
 
-static void free_dbpropset(ULONG count, DBPROPSET *propset)
+void free_dbpropset(ULONG count, DBPROPSET *propset)
 {
     ULONG i;
 
@@ -747,11 +747,12 @@ HRESULT get_data_source(IUnknown *outer, DWORD clsctx, LPCOLESTR initstring, REF
     if (!*datasource)
     {
         if (!IsEqualIID(&provclsid, &IID_NULL))
-            hr = CoCreateInstance(&provclsid, outer, clsctx, riid, (void**)datasource);
+            hr = create_service_data_source(&provclsid, outer, clsctx, riid, datasource);
 
         if (FAILED(hr) && IsEqualIID(riid, &IID_IDBInitialize))
             hr = create_db_init(datasource);
 
+        if (FAILED(hr)) return hr;
         datasource_created = *datasource != NULL;
     }
 
@@ -830,7 +831,7 @@ static int get_propvalue_length(DBPROP *prop)
     }
 
     VariantInit(&str);
-    hr = VariantChangeType(&str, v, 0, VT_BSTR);
+    hr = VariantChangeType(&str, v, VARIANT_ALPHABOOL, VT_BSTR);
     if (hr == S_OK)
     {
         length = SysStringLen(V_BSTR(&str));
@@ -894,7 +895,7 @@ static WCHAR *get_propinfo_descr(DBPROP *prop, DBPROPINFOSET *propinfoset)
     return NULL;
 }
 
-static void free_dbpropinfoset(ULONG count, DBPROPINFOSET *propinfoset)
+void free_dbpropinfoset(ULONG count, DBPROPINFOSET *propinfoset)
 {
     ULONG i;
 
@@ -918,6 +919,11 @@ static BOOL skip_property(const DBPROPSET *propset, unsigned int prop_index, boo
 
     /* Skip password if include_pass is FALSE */
     if (!include_pass && prop_id == DBPROP_AUTH_PASSWORD)
+        return TRUE;
+
+    if (prop_id == DBPROP_AUTH_PERSIST_SENSITIVE_AUTHINFO &&
+        V_VT(&propset->rgProperties[prop_index].vValue) == VT_BOOL &&
+        V_BOOL(&propset->rgProperties[prop_index].vValue) == VARIANT_FALSE)
         return TRUE;
 
     /* Skip these properties according to the function spec */
@@ -1001,22 +1007,23 @@ static HRESULT WINAPI datainit_GetInitializationString(IDataInitialize *iface, I
     len = lstrlenW(progid) + lstrlenW(providerW) + 1; /* including '\0' */
     for (i = 0; i < propset->cProperties; i++)
     {
+        DBPROP *property = &propset->rgProperties[i];
         WCHAR *descr;
+
+        if (property->dwPropertyID == DBPROP_AUTH_PERSIST_SENSITIVE_AUTHINFO &&
+            V_VT(&property->vValue) == VT_BOOL && V_BOOL(&property->vValue) == VARIANT_FALSE)
+            include_pass = FALSE;
 
         if (skip_property(propset, i, TRUE))
             continue;
 
-        descr = get_propinfo_descr(&propset->rgProperties[i], propinfoset);
+        descr = get_propinfo_descr(property, propinfoset);
         if (descr)
         {
-            propvalue_length = get_propvalue_length(&propset->rgProperties[i]);
+            propvalue_length = get_propvalue_length(property);
             if (propvalue_length)
                 len += lstrlenW(descr) + propvalue_length + 2; /* include ';' and '=' */
         }
-
-        if ((propset->rgProperties[i].dwPropertyID == DBPROP_AUTH_PERSIST_SENSITIVE_AUTHINFO) &&
-            (V_BOOL(&propset->rgProperties[i].vValue) == VARIANT_FALSE))
-           include_pass = FALSE;
     }
 
     len *= sizeof(WCHAR);
@@ -1066,7 +1073,7 @@ static HRESULT WINAPI datainit_CreateDBInstance(IDataInitialize *iface, REFCLSID
     TRACE("(%p)->(%s %p 0x%08lx %s %s %p)\n", This, debugstr_guid(provider), outer, clsctx, debugstr_w(reserved),
         debugstr_guid(riid), datasource);
 
-    return CoCreateInstance(provider, outer, clsctx, riid, (void**)datasource);
+    return create_service_data_source(provider, outer, clsctx, riid, datasource);
 }
 
 static HRESULT WINAPI datainit_CreateDBInstanceEx(IDataInitialize *iface, REFCLSID provider, IUnknown *outer,

@@ -1,0 +1,10 @@
+/* SPDX-License-Identifier: LGPL-2.1-or-later */
+
+#pragma makedep register
+
+[
+    helpstring("OLE DB Data Shaping Service"),
+    threading(both),
+    uuid(3449a1c8-c56c-11d0-ad72-00c04fc29863)
+]
+coclass DataShapeProvider { }
