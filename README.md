@@ -62,7 +62,7 @@ at 1.25× scaling. Tested with Office 16.0.20527 (Current Channel, x64):
 | Word, Excel, PowerPoint | Open, edit, save, print to PDF, charts, slide shows, spelling, VBA macros |
 | Outlook | Mail, compose, calendar in every view, contacts, tasks and folders on a local data file; a real account is untested |
 | OneNote | Local notebooks, pages, search, PDF export |
-| Access | Databases, tables, queries, forms, reports, VBA, ADO, export; XML export fails, and closing a database after an Excel import can rarely abort |
+| Access | Databases, tables, queries, forms, reports, VBA, ADO, export including XML; closing a database after an Excel import can rarely abort |
 | Publisher | Create, edit, save, PDF export; shows "Unlicensed Product", likely because Microsoft retired it in October 2026 |
 | Project and Visio | Optional installation, desktop launch and file associations. See the status log for document testing and licensing limits. |
 
