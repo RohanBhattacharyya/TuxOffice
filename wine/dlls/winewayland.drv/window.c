@@ -1285,6 +1285,38 @@ static void wayland_refresh_foreign_child(HWND hwnd, HWND child)
     wayland_win_data_release(data);
 }
 
+/***********************************************************************
+ *          wayland_raise_activated
+ *
+ * Wayland does not tell a client where its windows are, so the top-level
+ * windows of different programs overlap in Win32 coordinates: Word and Excel
+ * side by side were both near 0,0. Their Win32 stacking then still followed
+ * creation, not use, and WindowFromPoint, which OLE drag and drop uses to pick
+ * its target, found Word over Excel: cells dragged in Excel were dropped into
+ * Word. Raise the window the compositor activated, with its owner and owned
+ * windows, as Windows raises a window the user activates.
+ */
+static void wayland_raise_activated(HWND hwnd)
+{
+    HWND root = NtUserGetAncestor(hwnd, GA_ROOTOWNER), prev;
+    BOOL topmost;
+
+    if (!root || NtUserGetForegroundWindow() != hwnd) return;
+    topmost = !!(NtUserGetWindowLongW(root, GWL_EXSTYLE) & WS_EX_TOPMOST);
+
+    /* skip windows only the root's own popups or topmost windows are above */
+    for (prev = root; (prev = NtUserGetWindowRelative(prev, GW_HWNDPREV));)
+    {
+        if (!NtUserIsWindowVisible(prev) || NtUserGetAncestor(prev, GA_ROOTOWNER) == root) continue;
+        if (!topmost && (NtUserGetWindowLongW(prev, GWL_EXSTYLE) & WS_EX_TOPMOST)) continue;
+        break;
+    }
+    if (!prev) return;
+
+    TRACE("raising %p for %p above %p\n", root, hwnd, prev);
+    NtUserSetWindowPos(root, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+}
+
 LRESULT WAYLAND_WindowMessage(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 {
     switch (msg)
@@ -1323,6 +1355,7 @@ LRESULT WAYLAND_WindowMessage(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             send_message(hwnd, WM_SYSCOMMAND, SC_RESTORE, 0);
         }
         NtUserSetForegroundWindowInternal(hwnd);
+        wayland_raise_activated(hwnd);
         return 0;
     case WM_WAYLAND_KEYBOARD_LEAVE:
         wayland_keyboard_leave_window(hwnd);
