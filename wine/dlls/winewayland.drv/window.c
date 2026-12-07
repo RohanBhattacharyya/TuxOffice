@@ -1286,22 +1286,24 @@ static void wayland_refresh_foreign_child(HWND hwnd, HWND child)
 }
 
 /***********************************************************************
- *          wayland_raise_activated
+ *          wayland_raise
  *
  * Wayland does not tell a client where its windows are, so the top-level
  * windows of different programs overlap in Win32 coordinates: Word and Excel
- * side by side were both near 0,0. Their Win32 stacking then still followed
- * creation, not use, and WindowFromPoint, which OLE drag and drop uses to pick
- * its target, found Word over Excel: cells dragged in Excel were dropped into
- * Word. Raise the window the compositor activated, with its owner and owned
- * windows, as Windows raises a window the user activates.
+ * side by side were both near 0,0, and two maximized Word windows have the
+ * same rectangle. WindowFromPoint then answers from the Win32 stacking order,
+ * not from what is on screen. OLE drag and drop picks its target with it, and
+ * Word sends the wheel to the window it finds there: cells dragged in Excel
+ * were dropped into Word, and scrolling the Word window on top scrolled the
+ * one beneath it. Raise hwnd's top-level window, with its owner and owned
+ * windows, above the windows of other owners.
  */
-static void wayland_raise_activated(HWND hwnd)
+static void wayland_raise(HWND hwnd, const char *why)
 {
     HWND root = NtUserGetAncestor(hwnd, GA_ROOTOWNER), prev;
     BOOL topmost;
 
-    if (!root || NtUserGetForegroundWindow() != hwnd) return;
+    if (!root) return;
     topmost = !!(NtUserGetWindowLongW(root, GWL_EXSTYLE) & WS_EX_TOPMOST);
 
     /* skip windows only the root's own popups or topmost windows are above */
@@ -1313,8 +1315,32 @@ static void wayland_raise_activated(HWND hwnd)
     }
     if (!prev) return;
 
-    TRACE("raising %p for %p above %p\n", root, hwnd, prev);
+    TRACE("raising %p for %p above %p: %s\n", root, hwnd, prev, why);
     NtUserSetWindowPos(root, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+}
+
+/* Windows raises the window the user activates. */
+static void wayland_raise_activated(HWND hwnd)
+{
+    if (NtUserGetForegroundWindow() == hwnd) wayland_raise(hwnd, "activated");
+}
+
+/* The pointer entered hwnd, so the compositor shows it there: make Win32 find
+ * it there too, as Windows does for the window under the pointer whether or
+ * not it is active. Windows scrolls the window under the pointer, active or
+ * not, and Word picks that window with WindowFromPoint. */
+static void wayland_raise_under_pointer(HWND hwnd)
+{
+    HWND top = NtUserGetAncestor(hwnd, GA_ROOT), hit;
+    POINT pt;
+
+    if (!top || wayland_pointer_get_focused_hwnd() != hwnd || !NtUserGetCursorPos(&pt)) return;
+    if (NtUserGetWindowLongW(top, GWL_STYLE) & WS_MINIMIZE) return;
+    if (!(hit = NtUserWindowFromPoint(pt.x, pt.y))) return;
+    hit = NtUserGetAncestor(hit, GA_ROOT);
+    /* an owned window over its owner is not another program's: leave it */
+    if (NtUserGetAncestor(hit, GA_ROOTOWNER) == NtUserGetAncestor(top, GA_ROOTOWNER)) return;
+    wayland_raise(top, "under the pointer");
 }
 
 LRESULT WAYLAND_WindowMessage(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
@@ -1356,6 +1382,9 @@ LRESULT WAYLAND_WindowMessage(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         }
         NtUserSetForegroundWindowInternal(hwnd);
         wayland_raise_activated(hwnd);
+        return 0;
+    case WM_WAYLAND_POINTER_ENTER:
+        wayland_raise_under_pointer(hwnd);
         return 0;
     case WM_WAYLAND_KEYBOARD_LEAVE:
         wayland_keyboard_leave_window(hwnd);

@@ -112,7 +112,7 @@ static const struct
 
 static void stop_inertia(void);
 
-static HWND wayland_pointer_get_focused_hwnd(void)
+HWND wayland_pointer_get_focused_hwnd(void)
 {
     struct wayland_pointer *pointer = &process_wayland.pointer;
     HWND hwnd;
@@ -231,6 +231,9 @@ static void pointer_handle_enter(void *data, struct wl_pointer *wl_pointer,
      * window first appears beneath the pointer and won't get a separate
      * motion event. */
     pointer_handle_motion_internal(sx, sy);
+
+    /* Let the window's thread check that Win32 finds it under the pointer. */
+    NtUserPostMessage(hwnd, WM_WAYLAND_POINTER_ENTER, 0, 0);
 }
 
 static void pointer_handle_leave(void *data, struct wl_pointer *wl_pointer,

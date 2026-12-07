@@ -28,6 +28,27 @@ crash in `PrefetchAxis::Add`, and cross-app stress testing is in progress.
 
 ## Changes in this session
 
+### 6 December 2026 · Scrolling the Word window under the pointer
+
+- With two maximized Word windows, scrolling the one on top scrolled the one
+  beneath until that one was minimized. Both windows have the same Win32
+  rectangle, and Word sends the wheel to the window `WindowFromPoint` finds
+  at the pointer, which answers from the Win32 stacking order. Reproduced in
+  the isolated session on 0.2.1: the active window on screen did not move.
+  0.2.2, which raises the activated window, fixes this case; the user's
+  Word was still running on 0.2.1.
+- 0.2.2 still scrolled the wrong window when the pointer was over a window
+  that is not active: Word side by side, scrolling over the inactive left
+  window scrolled the active right one and the other way round. Windows
+  scrolls the window under the pointer whether or not it is active.
+- When the pointer enters a window and Win32 finds a window of another
+  owner there, the Wayland driver now raises the entered window without
+  activating it. With the candidate, all five two-Word scroll steps move the
+  window under the pointer only. The
+  [stacking regression](../tests/wayland-stacking.py) gains two pointer
+  cases, which fail on 0.2.2 and pass on the candidate; the drag-and-drop
+  and native dialog focus regressions pass.
+
 ### 6 December 2026 · Drops into the program the user is not using
 
 - With Word and Excel side by side, cells dragged in Excel could land in

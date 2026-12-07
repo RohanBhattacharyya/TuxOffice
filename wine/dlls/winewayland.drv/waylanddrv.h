@@ -77,6 +77,7 @@ enum wayland_window_message
     WM_WAYLAND_FOREIGN_CURSOR,
     WM_WAYLAND_RESTORE_REFUSED,
     WM_WAYLAND_OUTPUT_CHANGED,
+    WM_WAYLAND_POINTER_ENTER,
 };
 
 enum wayland_surface_config_state
@@ -500,6 +501,7 @@ void wayland_pointer_init(struct wl_pointer *wl_pointer);
 NTSTATUS wayland_scroll_inertia(void *arg);
 void wayland_pointer_deinit(void);
 void wayland_pointer_clear_constraint(void);
+HWND wayland_pointer_get_focused_hwnd(void);
 
 /**********************************************************************
  *          Wayland text input
