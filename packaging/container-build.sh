@@ -20,7 +20,11 @@ apt-get install -y -qq --no-install-recommends \
   libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev libpipewire-0.3-dev \
   libsdl2-dev \
   libx11-dev libxext-dev libxrandr-dev libxrender-dev libxi-dev libxcursor-dev libxfixes-dev \
-  libxcomposite-dev libxinerama-dev libgl-dev >/dev/null
+  libxcomposite-dev libxinerama-dev libgl-dev clang-19 lld-19 llvm-19 >/dev/null
+# Wine's Windows-side modules are built with clang 19: Ubuntu's clang 18.1.3
+# crashes with -fms-hotpatch on msvcrt's RTTI blocks (functions holding only
+# inline assembly). The Unix side is built with gcc.
+export PATH=/usr/lib/llvm-19/bin:$PATH
 
 git config --global --add safe.directory '*'
 rm -rf /work && mkdir -p /work
