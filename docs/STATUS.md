@@ -28,6 +28,406 @@ crash in `PrefetchAxis::Add`, and cross-app stress testing is in progress.
 
 ## Changes in this session
 
+### 3 December 2026 · Office document filters and OneNote search
+
+- Wine's `LoadIFilter` now follows the registered file filter and opens it by
+  extension or by path. The Visio filter extracted both labels from a saved
+  drawing in a copy of the installed prefix. Microsoft's loader and Wine's
+  loader produced the same chunks on the same drawing.
+  [Visio filter regression](../tests/office-ifilter.c)
+- Microsoft's loader previously crashed while reading filter registrations.
+  Registry query tables now open subkeys relative to the original key, stop
+  at the same entries as Windows, and leave caller-owned handles open. The
+  registry tests finished with zero failures on x64 and x86. Project passed
+  all eight functional checks and Visio passed all five.
+- With Microsoft's reference provider, OneNote's `FindPages` prepared its
+  query for page text and metadata. Execution returned `CI_E_NOT_RUNNING`.
+  OneNote's installed protocol handler opened through `ISearchProtocol2`,
+  but the standalone probe yielded no page content. The indexing service
+  and `FindPages` remain outstanding. The Word, Excel and PowerPoint filters
+  activated, then returned `E_NOINTERFACE` while initializing the SAX reader
+  and asking for `IMXReaderControl`.
+
+### 3 December 2026 · Access XML export in the standard prefix
+
+- Access uses the Data Shaping class to prepare the database connection for
+  XML export. Wine now supplies that class and lets the configured OLE DB
+  provider execute ordinary queries. The regular prefix upgrade registers
+  the module for both architectures. A test prefix with Microsoft's module
+  installed continued to load it after the upgrade.
+- In a copy of the installed prefix, Access exported a table and a saved
+  query. The table matched all 1,501 rows and 9,002 field values from the same
+  database exported with Microsoft's Data Shaping and cursor components
+  under Wine. A filtered export and its separate XSD also matched.
+  [Access regression](../tests/functional/access.vbs)
+- Access passed all 45 functional checks. The OLE DB database suite passed
+  on both architectures with zero unexpected failures. ADO, Project, and
+  Visio also passed their checks. General hierarchical `SHAPE` commands
+  remain unimplemented.
+
+### 3 December 2026 · Mixed-scale Wayland displays and Project’s File tab
+
+- Maximized windows now use the destination display's pixel dimensions.
+  Per-monitor-aware windows receive the new DPI and the corresponding size
+  and parent/child notifications. The regression checks 120 and 144 DPI
+  and confirms that a custom size survives the 32-bit Wine callback.
+  [Mixed-scale regression](../tests/wayland-monitor-move.py)
+- Project could freeze after closing the File tab. A duplicate UI Automation
+  focus event registration had put the same entry into the event list twice.
+  The regression reproduced with the preceding UI Automation DLL in the
+  same runner. Registration now keeps one entry per event. On KDE, Wine also
+  initializes each app's drag-and-drop device without retrying creation of
+  a clipboard window that only the desktop process needs.
+- Project and Visio retained their 120-DPI system awareness, used each
+  display's geometry, and moved back to the 125% display while maximized after
+  opening and closing File on the 150% display. The checks used a copy of the
+  installed prefix. [Office File tab regression](../tests/office-file-tab-display.py)
+- All 49 document checks across Word, Excel, PowerPoint, Project, and Visio
+  passed. So did maximized repaint, clipboard sharing in both directions,
+  and file drops on a display above the primary one.
+- Publisher passed 143 checks and Outlook passed 28. In the standard test
+  prefix, Access passed 43 of 44 and OneNote passed nine of ten. Access XML
+  export and OneNote's `FindPages` retained the failures recorded below.
+
+### 3 December 2026 · Moving Office windows between Wayland displays
+
+- Wine now follows the output reported by Wayland when a window moves fully
+  to another screen. Previously, Project and Visio retained their primary
+  screen coordinates after KDE moved them. Their maximized windows now use
+  the output chosen by the compositor.
+- Project and Visio reported the correct output while moving from a 125%
+  display to a 150% display, maximizing there, and moving back while
+  maximized. The standalone check passed on x64 and x86. The Office windows
+  still reported the same DPI on both outputs.
+  [Monitor movement regression](../tests/wayland-monitor-move.py)
+- The maximized GDI repaint check and all three drag-and-drop checks passed,
+  including file delivery to a screen above the primary display. All 49
+  Word, Excel, PowerPoint, Project, and Visio document checks passed.
+
+### 3 December 2026 · Preserve subfolders in the desktop file picker
+
+- Save As had redirected any folder under the Wine profile's Documents to
+  Linux Documents. Project and Visio reproduced this by saving a copy with a
+  relative filename. They now save the copy in the nested source folder.
+- The picker maps standard folders at the root of the active Windows
+  profile to the configured Linux folders. It preserves subfolders,
+  custom folders and locations outside the active profile. After declining
+  replacement it starts in the exact folder selected before the prompt.
+- All eight KDE picker checks passed across x64 and x86. Office's default
+  Documents still opens the configured desktop folder, a nested Windows
+  folder stays in place, and declining replacement in the Windows Documents
+  folder returns there. All 49 document checks across Project, Visio, Word,
+  Excel, and PowerPoint passed. [Picker regression](../tests/native-dialog-results.py)
+
+### 3 December 2026 · Save As overwrite confirmation after adding an extension
+
+- When Wine adds a default extension to a filename returned by the desktop
+  picker, it checks the final path before returning it to Office. If the
+  target exists and the caller requested an overwrite prompt, Wine asks
+  for confirmation. Declining reopens the picker in the chosen folder.
+- The preceding runner returned the existing file without a prompt. All six
+  KDE picker checks passed on the candidate, including declining the prompt
+  and saving to a different filename on x64 and x86. Confirming returned the
+  requested path after one prompt on both architectures.
+  [Picker regression](../tests/native-dialog-results.py)
+- Wine's built-in Common Item Dialog suite ran 1,281 checks per architecture
+  with zero unexpected failures and 26 expected failures on each.
+- Project and Visio opened documents through the KDE picker and saved native
+  MPP and VSDX copies. All 49 document checks for Word, Excel, PowerPoint,
+  Project, and Visio passed. The GTK backend disconnected with a Wayland
+  protocol error on the virtual KWin display, and both apps fell back to
+  Wine's picker.
+
+### 3 December 2026 · Office startup when the theme portal is unavailable
+
+- The launcher keeps the current Office theme if the desktop appearance
+  portal fails or gives no preference. The portal has one second to answer.
+  Previously, a failed query exited the launcher before Office started.
+- Project and Visio reproduced the failure with the original launcher. Both
+  opened from their desktop entries in an offline copy of the installed
+  prefix with the fix. The two apps also opened additional files from a
+  multi-file selection while already running. All nine supported apps showed
+  a window in the launch regression with a denied theme request. Project
+  passed eight document checks, and Visio passed five.
+- A test appearance service returned light, dark, and no preference, denied
+  access, and withheld a response. The launcher set the expected registry
+  values for light and dark and kept the current settings in the other cases.
+  An explicit light preference still overrode the desktop.
+  [Launch regression](../tests/office-theme-launch.sh)
+
+### 3 December 2026 · Opening saved Outlook messages from Linux
+
+- TuxOffice now associates saved Outlook messages with the Outlook desktop
+  entry and passes a single local `.msg` file to Outlook with its `/f` switch.
+  The previous runner identified the file as generic OLE storage and Outlook
+  rejected the bare path as an invalid command-line argument.
+- A saved message with spaces, an accented character, and a percent sign in
+  its filename opened by path, file URI, desktop entry, and explicit `/f`
+  in the offline test profile. The default file opener used Outlook, and
+  selecting two files opened a separate inspector for each. Removing
+  integration restored the previous MIME classification.
+  [Saved message regression](../tests/outlook-file-open.sh)
+- All 28 Outlook functional checks passed after acknowledging the prompts
+  for access to synthetic test data. Project passed eight checks, and Visio
+  passed five.
+- Outlook's earlier navigation resource growth did not reproduce after
+  warm-up in 22 rounds through Mail, Calendar, and Contacts. Anonymous
+  resident memory and the handle count stayed near their warmed values.
+
+### 3 December 2026 · File drops on displays above the primary screen
+
+- The Wayland driver now passes the full signed pointer position to Win32
+  drag-and-drop hit testing. The previous runner changed negative positions
+  to zero, which put the drop outside windows above the primary screen.
+  The original packed message remains available for older drivers.
+- At 125% scale, all three drop regressions failed on the previous runner
+  with the target above the primary screen. The candidate passed on that
+  layout with both x64 and x86 receivers and passed on a single display.
+  Word and Visio opened documents dropped onto windows on the upper
+  screen. A display to the left of the primary screen remains unverified.
+  [Drag-and-drop test](../tests/wayland-drag-drop.py)
+- All 49 document checks for Word, Excel, PowerPoint, Project, and Visio
+  passed. Background clipboard transfer passed in both directions.
+
+### 3 December 2026 · File drops into Windows applications
+
+- Wine now keeps a COM apartment available while resolving a registered OLE
+  drop target on the Wayland event thread. The target's `DragEnter` response
+  takes effect immediately, so the user can release the mouse without moving
+  it again. A completed drop no longer triggers an extra `DragLeave` callback.
+- Legacy file drops now send `WM_DROPFILES` to the window that registered to
+  accept the files and report coordinates relative to that window. The new
+  Wayland regression reproduces the failures on the previous runner and
+  verifies delivery, immediate OLE drops and cancellation. [Drag-and-drop test](../tests/wayland-drag-drop.py)
+- Word, Excel, PowerPoint, and Visio opened documents dropped from a native
+  Wayland app, including filenames with spaces, an accented character, and a
+  percent sign.
+  Project's Gantt view rejected an MPP drop. The same file opened through the
+  normal launcher. Project's Windows drop behavior remains unverified.
+- The Wine OLE drag-and-drop suite ran 349 checks on each architecture with
+  zero unexpected failures and 42 marked todo on each. All 49 document
+  checks for Word, Excel, PowerPoint, Project, and Visio passed, and the
+  background clipboard test passed in both directions.
+
+### 3 December 2026 · Wayland clipboard and Project and Visio editing
+
+- KWin advertises `ext-data-control-v1`. Wine now uses it to synchronize
+  clipboard data in the desktop process, so the Windows window does not
+  need focus for text to reach a Linux application or the reverse. The
+  regression test reproduces both failures on the preceding runner and
+  passes both ways on the candidate. [Clipboard test](../tests/wayland-clipboard.sh)
+- In a copy of the installed Office prefix, Project exported a Gantt chart
+  to PDF and a three-task schedule to XML with both dependencies intact.
+  Copied tasks reached Excel and a native Wayland clipboard reader. Visio
+  copied two shapes and their glued connector to another page, pasted an
+  enhanced metafile into Word, and exported the drawing to PDF and SVG.
+- Project passed all eight document checks and Visio passed all five.
+  Word, Excel, and PowerPoint passed all 36 checks on the updated driver.
+- In two runs at 125% scale, median input-to-draw time was 2–4 ms during
+  Project scrolling and 2–2.5 ms during Visio zooming. The preceding runner
+  measured 3–4 ms and 2.5–3 ms in the same tests. These runs compare two
+  TuxOffice runners on the same hardware and virtual Wayland display.
+- Project's default PDF date range clipped the last milestone label in
+  this fixture on both runners. Extending the export range rendered the
+  full label. The default layout still needs a Windows comparison.
+
+### 3 December 2026 · OLE DB initialization and Access XML export
+
+- Wine's `IDataInitialize` now wraps providers that register an OLE DB
+  services mask and support COM aggregation. The wrapper supplies the
+  registered `OLE DB Services` default and handles `Persist Security Info`.
+  A direct comparison with Microsoft's OLE DB implementation matched the
+  Access provider's property values, metadata, and invalid-type response.
+- Access passed all 44 functional checks with Wine's `oledb32.dll` in an
+  isolated copy of the installed prefix. The XML export matched all
+  1,501 rows and 9,002 field values in a reference export from the same
+  database using Microsoft's ADO and OLE DB implementations. The test
+  still used Microsoft's Data Shaping and cursor components.
+- The OLE DB database suite ran 261 checks per architecture with zero
+  unexpected failures. ADO passed nine checks, Project passed eight,
+  and Visio passed five in the isolated prefix.
+
+### 3 December 2026 · ADO command execution and Access XML export
+
+- Wine's `ADODB.Command.Execute` now sends synchronous, unparameterized
+  text commands through the connection's OLE DB session. It returns a
+  forward-only recordset for a query and the affected-row count for an
+  action command. Commands that discard their results avoid creating
+  a rowset.
+- Microsoft's Access export provider expects the outer COM object that
+  native ADO supplies when it executes a query. Wine now supplies that
+  object and keeps it alive until the rowset's interfaces are released.
+  This fixed an access violation that had left a partial XML file.
+- With Microsoft's Data Shaping, OLE DB services and cursor components
+  temporarily available in an isolated copy of the installed prefix,
+  Access passed all 44 functional checks. All 1,501 exported rows and
+  their field values matched a second export through Microsoft's ADO.
+  The standard prefix still needs the provider and cursor components
+  for XML export.
+- The typed ADO macro passed all nine checks, including command reuse and
+  affected-row counts. Wine's ADO suite ran 1,012 checks per architecture
+  with zero unexpected failures and one skipped case per architecture.
+  The Access ODBC driver also passed a direct OLE DB check that discarded
+  a SELECT result and re-executed the query for a rowset. Project passed
+  all eight checks and Visio passed all five.
+
+### 3 December 2026 · Access XML export and C++ exception handling
+
+- The Windows 11 build 26100 Data Shaping provider imports
+  `__CxxFrameHandler4` from 64-bit `msvcrt.dll`. The preceding runner stopped
+  on that missing export when the provider threw an exception. The base CRT
+  now uses Wine's existing handler and its own thread-local exception state.
+  With the candidate, Access handled the exception, returned error 0x7B2C
+  and quit normally.
+- Access still needs a Data Shaping provider in the standard prefix. With
+  Microsoft's provider temporarily registered in the test prefix, the
+  export reached `IDBInitialize::Initialize` and returned 0x80040E21.
+  The older provider rejected Access's 64-bit window-handle property.
+  Presenting that property as a 32-bit value made the provider accept it,
+  but initialization failed with the same error.
+- The Wine C++ runtime and signal tests ran 1,283 checks across x64 and x86
+  with zero failures and four existing expected failures. In the snapshot
+  of the installed Office prefix, Access passed 43 of 44 checks, Project
+  passed all eight, and Visio passed all five.
+
+### 3 December 2026 · Maximized GDI repaints
+
+- OneNote could keep displaying an old Find on Page query after accepting
+  new input. Moving the maximized window to the work-area origin caused
+  Wine to trim its GDI buffer to the screen width. The Wayland viewport
+  still needed the pixels under the frame, so ordinary repaint commits
+  were rejected. The backing surface now retains room for a normal
+  maximized frame and fractional-scale rounding. Unusually large windows
+  still use the screen crop.
+- At 125% scale, OneNote displayed the full 12-character search query,
+  then replaced it with `body` and showed one match. A standalone GDI
+  regression reproduced the stale repaint on the preceding runner at
+  125% and passed on the candidate at 100%, 125% and 150%.
+- The rebuilt runner passed all 36 Word, Excel and PowerPoint checks,
+  eight Project checks and five Visio checks. OneNote passed nine of ten
+  automation checks, with `FindPages` still returning 0x80020009.
+
+### 3 December 2026 · OneNote search and RPC proxy initialization
+
+- OneNote's `FindPages` asks for the Windows Search OLE DB provider
+  `Search.CollatorDSO`, which the standard runner lacks. With Microsoft's
+  provider and Structured Query parser temporarily registered in the test
+  prefix, RPC tried to rewrite an already initialized delegated proxy table
+  in a read-only section. It now preserves those tables and still fills in
+  delegated methods for writable tables. The read-only case reproduced the
+  crash on both architectures before the change. The complete proxy and stub
+  suite ran 216 checks per architecture with zero failures and two existing
+  expected failures.
+- With the fixed RPC runtime, the Windows 10 build 19041 search components
+  progressed to the unimplemented `RtlSubscribeWnfStateChangeNotification`.
+  Build 10240's components returned the same invalid-query error as the
+  standard runner without crashing. The test now checks that `FindPages`
+  returns the new page's ID. OneNote still passes nine of ten automation
+  checks with the standard runner, including the notebook and PDF round trip.
+- OneNote's offline Find on Page highlighted `Body` and reported one match.
+  Replacing a longer query left stale text before the new query in the visible
+  field, even though the RichEdit control returned the correct four letters.
+  The same runner passed all 36 Word, Excel and PowerPoint checks, eight
+  Project checks and five Visio checks.
+
+### 3 December 2026 · Access database compaction
+
+- Access could compact a closed database until `CurrentProject.Connection`
+  had been read. The ADO wrapper incremented the reference counts of the
+  data source and session Access handed it. Testing with Microsoft's ADO
+  library showed that the wrapper takes ownership of the supplied references.
+  Wine now releases those references when the wrapper closes or is destroyed,
+  so Access's database engine can close the file before compaction.
+- Access passed 43 of 44 checks in the installed-prefix snapshot. The test
+  now reopens the compacted file and reads its rows and saved form. XML export
+  still returns 0x7B2C. The typed ADO macro passed all seven checks. The ADO
+  lifetime fixture passed all nine cases on both architectures, and the Wine
+  ADO suite reported zero failures on both.
+- Clicking Compact and Repair Database on the ribbon reduced a 3,629,056-byte
+  fixture to 368,640 bytes on both runners. The candidate's compacted file
+  retained the remaining row and its 3,500-character field. Calling
+  `DoCmd.RunCommand` with the same command in the automation-created Access
+  instance returned success without reducing the file's size on either runner.
+- A separate XML export probe reached Microsoft's 64-bit Data Shaping Service
+  (`msadds.dll`) after temporary registration in the snapshot. The export
+  still returned 0x7B2C with Wine ADO and with Microsoft's ADO. The provider
+  used a test fixture in place of its missing resource DLL.
+
+### 3 December 2026 · Dashed outlines and the Office suite
+
+- Direct2D now joins the first and last runs when a dash crosses the
+  closing corner of a figure. A dash covering the entire perimeter closes
+  normally. Dotted outlines draw a dot at the initial phase. The gap and open
+  path cases retain their caps, and translucent joins keep even coverage.
+  Microsoft's Direct2D 10.0.10240 stroke hit-testing provided reference
+  points for the corner, gap and dot cases. The previous runner failed four
+  of the new pixel assertions. The updated runner passed all 19 assertions
+  in both 32-bit and 64-bit tests.
+- With a snapshot of the installed prefix, the updated runner passed all
+  36 Word, Excel and PowerPoint checks, eight Project checks, five Visio
+  checks and 28 Outlook checks with an offline local profile. Access passed
+  all 24 forms and reports UI checks. Publisher passed all six inline
+  picture-picker UI checks, including opening the native dialog, cancelling
+  and inserting a picture.
+- On the baseline runner, Publisher passed all 143 automation checks.
+  Access passed 42 of 44 checks, including Excel import and database close.
+  XML export still returned 0x7B2C and compaction still reported the file in
+  use. OneNote passed 9 of 10 checks, with the existing `FindPages` failure.
+
+### 3 December 2026 · Project and Visio rendering and document tests
+
+- Tested Office build 16.0.20527.20088 with a snapshot of the installed prefix
+  and a candidate runner. Project's Gantt Chart and Timeline labels now render
+  vertically and in full at 100%, 125% and 150% on Wayland. Wine now evaluates
+  the composition matrices that rotate the labels and snaps GDI-compatible
+  glyph placement after kerning. At the size Project requested at 125%, the
+  Gantt label's measured width matches Microsoft's DWriteCore.
+- The Project document test creates and calculates a finish-to-start dependency
+  and verifies it after reopening the MPP. The Visio test saves and reopens a
+  VSDX with labelled shapes and a glued connector and exports it to PNG.
+  Visio also displayed the drawing at all three scales and rendered a print
+  preview at 125%. The scripts run through `tests/functional/run.py` with
+  `project` and `visio`. Word, Excel and PowerPoint passed all 36 existing
+  document checks with the candidate.
+- In two runs per runner at 125%, median input-to-draw time was 3–4 ms in
+  Project's 260-task scroll test and 2–3 ms in Visio's zoom test. The candidate
+  showed its first window in 0.64–1.03 s for Project and 1.11–1.23 s for Visio.
+  These are measurements against the installed TuxOffice runner on the same
+  virtual Wayland display. A matched Windows desktop run is still needed.
+
+### 2 December 2026: Project and Visio in TuxOffice 0.2.0
+
+- The installer offers Project and Visio independently. On an existing
+  installation the add-ons use the same Click-to-Run build and channel. Setup
+  checks the requested product IDs and executables before reporting success.
+- A clean prefix installed both products on Current Channel build
+  16.0.20625.20174. Separate Project and Visio installs into an existing
+  16.0.20527.20088 prefix preserved the build, suite product and excluded
+  apps. Setup closes OneNote's background notification helper, which held
+  the package lock. When the Click-to-Run mutex survives a previous
+  installation, setup ends the Wine session and retries once. Windows
+  applications can veto that shutdown.
+- Both apps opened together in an isolated Wayland session at 125% scaling.
+  The concurrent launch exposed a race copying Office's certificate helper.
+  The first launcher now imports the roots while the second waits and reuses
+  the result. Project ships a bitmap icon resource, which TuxOffice now
+  converts to PNG. Project `.mpp` files resolve to the Project desktop
+  entry, and Musepack files with the same extension retain their audio type.
+- On 16.0.20527.20088, Project displayed the tasks in a modern `.mpp`
+  schedule and Visio displayed a `.vsdx` workflow with labels, connectors
+  and stencils. Visio's print preview rendered the drawing. The label
+  at the left edge of Project's Gantt Chart view is still clipped at 125%.
+  Both apps ran in reduced functionality mode with the test account.
+  Editing, saves and licensed features still need an entitled account for
+  testing. A matched native Windows baseline is still needed for visual
+  and performance comparisons.
+- Adding the products brought back Microsoft's activation wizard for the
+  existing suite in the test prefix. After closing the wizard, the Word,
+  Excel and PowerPoint regression suite passed all 36 checks, including
+  document round trips and PDF export.
+
+### Direct2D and window rendering
+
 - **Charts and shapes antialiased** (Excel's chart lines looked heavier than in
   Office). Checked against Office's own PDF and PNG export of the same
   workbook: Wine drew all Direct2D geometry with one sample a pixel, where
