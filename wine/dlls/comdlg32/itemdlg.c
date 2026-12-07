@@ -266,7 +266,7 @@ static void events_OnTypeChange(FileDialogImpl *This)
         DeactivateActCtx(0, ctx_cookie);
 }
 
-static HRESULT events_OnOverwrite(FileDialogImpl *This, IShellItem *shellitem)
+static HRESULT events_OnOverwrite(FileDialogImpl *This, IShellItem *shellitem, HWND owner)
 {
     ULONG_PTR ctx_cookie = 0;
     events_client *cursor;
@@ -300,12 +300,8 @@ static HRESULT events_OnOverwrite(FileDialogImpl *This, IShellItem *shellitem)
             int answer;
 
             LoadStringW(COMDLG32_hInstance, IDS_OVERWRITEFILE, buf, 100);
-            answer = MessageBoxW(This->dlg_hwnd, buf, This->custom_title,
-                       MB_YESNO | MB_ICONEXCLAMATION);
-            if (answer == IDNO || answer == IDCANCEL)
-            {
-                hr = E_FAIL;
-            }
+            answer = MessageBoxW(owner, buf, This->custom_title, MB_YESNO | MB_ICONEXCLAMATION);
+            if (answer != IDYES) hr = E_FAIL;
         }
         else if (response == FDEOR_REFUSE)
             hr = E_FAIL;
@@ -813,7 +809,7 @@ static HRESULT on_default_action(FileDialogImpl *This)
                     if (SUCCEEDED(hr))
                     {
                         if (shell_item_exists(shellitem))
-                            hr = events_OnOverwrite(This, shellitem);
+                            hr = events_OnOverwrite(This, shellitem, This->dlg_hwnd);
 
                         IShellItem_Release(shellitem);
                     }
@@ -2621,13 +2617,14 @@ static DWORD WINAPI native_dialog_spawn_thread(void *arg)
     return 0;
 }
 
-static HRESULT run_native_dialog(FileDialogImpl *This, const WCHAR *helper, HWND owner)
+static HRESULT run_native_dialog(FileDialogImpl *This, const WCHAR *helper, HWND owner, IShellItem **retry_folder)
 {
-    WCHAR temp_dir[MAX_PATH], result_path[MAX_PATH], name[MAX_PATH], ext[MAX_PATH];
+    WCHAR temp_dir[MAX_PATH], result_path[MAX_PATH], name[MAX_PATH], ext[MAX_PATH], profile[MAX_PATH];
     UINT argc = 0, i, path_count = 0, new_filter = This->filetypeindex;
     char **argv, *result = NULL, *line, *next;
     LPITEMIDLIST pidls[64];
     IShellFolder *desktop;
+    IShellItem *folder;
     HRESULT hr = S_FALSE;
     char index[16];
     ULONG unix_pid;
@@ -2635,7 +2632,7 @@ static HRESULT run_native_dialog(FileDialogImpl *This, const WCHAR *helper, HWND
     HANDLE thread;
     WCHAR handle[256];
     ATOM atom;
-    BOOL quit = FALSE;
+    BOOL quit = FALSE, extension_added = FALSE;
     WPARAM quit_code = 0;
     MSG msg;
 
@@ -2671,13 +2668,25 @@ static HRESULT run_native_dialog(FileDialogImpl *This, const WCHAR *helper, HWND
         argv[argc++] = strdup("--name");
         argv[argc++] = utf8_from_wstr(name);
     }
-    if ((argv[argc] = unix_path_from_item(This->psi_setfolder ? This->psi_setfolder :
-                                          This->psi_folder ? This->psi_folder : This->psi_defaultfolder)))
+    folder = This->psi_setfolder ? This->psi_setfolder : This->psi_folder ? This->psi_folder : This->psi_defaultfolder;
+    if (*retry_folder) folder = *retry_folder;
+    if ((argv[argc] = unix_path_from_item(folder)))
     {
+        DWORD len;
+
         argv[argc + 1] = argv[argc];
         argv[argc] = strdup("--current-folder");
         argc += 2;
+        /* A retry must start in the exact folder the user just chose. */
+        if (!*retry_folder && (len = GetEnvironmentVariableW(L"USERPROFILE", profile, ARRAY_SIZE(profile))) &&
+            len < ARRAY_SIZE(profile) && (argv[argc + 1] = unix_path(profile)))
+        {
+            argv[argc] = strdup("--profile-folder");
+            argc += 2;
+        }
     }
+    if (*retry_folder) IShellItem_Release(*retry_folder);
+    *retry_folder = NULL;
     for (i = 0; i < This->filterspec_count; i++)
     {
         char *filter_name = utf8_from_wstr(This->filterspecs[i].pszName);
@@ -2791,7 +2800,10 @@ static HRESULT run_native_dialog(FileDialogImpl *This, const WCHAR *helper, HWND
             {
                 if (get_save_extension(This, new_filter < This->filterspec_count ?
                                        This->filterspecs[new_filter].pszSpec : NULL, ext, 16))
+                {
                     lstrcatW(name, ext);
+                    extension_added = TRUE;
+                }
             }
             if ((pidls[path_count] = SHSimpleIDListFromPath(name))) path_count++;
         }
@@ -2823,6 +2835,7 @@ static HRESULT run_native_dialog(FileDialogImpl *This, const WCHAR *helper, HWND
         IShellItem *item;
         WCHAR *path;
 
+        hr = S_OK;
         /* GetFileName reports the chosen name, as after Wine's dialog. */
         if (SUCCEEDED(IShellItemArray_GetItemAt(This->psia_results, 0, &item)))
         {
@@ -2832,9 +2845,16 @@ static HRESULT run_native_dialog(FileDialogImpl *This, const WCHAR *helper, HWND
                 This->set_filename = wcsdup(PathFindFileNameW(path));
                 CoTaskMemFree(path);
             }
+            /* The portal checked the original spelling. If we appended the
+             * extension, the final path may name a different, existing file. */
+            if (extension_added && (This->options & FOS_OVERWRITEPROMPT) && shell_item_exists(item) &&
+                FAILED(events_OnOverwrite(This, item, owner)))
+            {
+                IShellItem_GetParent(item, retry_folder);
+                hr = HRESULT_FROM_WIN32(ERROR_RETRY);
+            }
             IShellItem_Release(item);
         }
-        hr = S_OK;
     }
 
 done:
@@ -2850,6 +2870,7 @@ static HRESULT show_native_dialog(FileDialogImpl *This, HWND parent)
     WCHAR helper[MAX_PATH];
     HWND owner = parent ? GetAncestor(parent, GA_ROOT) : NULL;
     HWND focus = GetFocus();
+    IShellItem *retry_folder = NULL;
     BOOL disabled = FALSE;
     DWORD len;
     HRESULT hr;
@@ -2866,13 +2887,17 @@ static HRESULT show_native_dialog(FileDialogImpl *This, HWND parent)
         disabled = TRUE;
     }
 
-    /* An application refusing the choice in OnFileOk keeps the dialog open on Windows. */
+    /* An application refusing the choice or a declined overwrite keeps the dialog open on Windows. */
     for (attempt = 0; attempt < 10; attempt++)
     {
-        hr = run_native_dialog(This, helper, owner);
-        if (hr != S_OK || events_OnFileOk(This) == S_OK) break;
+        hr = run_native_dialog(This, helper, owner, &retry_folder);
+        if (hr != HRESULT_FROM_WIN32(ERROR_RETRY))
+        {
+            if (hr != S_OK || events_OnFileOk(This) == S_OK) break;
+        }
         hr = HRESULT_FROM_WIN32(ERROR_CANCELLED);
     }
+    if (retry_folder) IShellItem_Release(retry_folder);
 
     if (disabled) EnableWindow(owner, TRUE);
     if (owner)

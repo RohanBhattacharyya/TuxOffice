@@ -1,8 +1,8 @@
 /* SPDX-License-Identifier: LGPL-2.1-or-later */
 /* Show a common item dialog the way Office does and print the result.
  *
- * Usage: file-dialog-probe.exe save|open [NAME]
- * Sets a title, two filters, a default extension, a file name and the
+ * Usage: file-dialog-probe.exe save|save-default-extension|open [NAME [FOLDER]]
+ * Sets a title, file type filters, a default extension, a file name and the
  * Documents folder, shows the dialog and prints "result PATH" lines, "type N"
  * and "cancelled" or "failed HR". With TuxOffice's runner the desktop file
  * chooser appears instead of Wine's dialog.
@@ -23,7 +23,8 @@ static const COMDLG_FILTERSPEC types[] =
 
 int wmain(int argc, WCHAR **argv)
 {
-    BOOL save = argc < 2 || !wcscmp(argv[1], L"save");
+    BOOL default_extension = argc >= 2 && !wcscmp(argv[1], L"save-default-extension");
+    BOOL save = default_extension || argc < 2 || !wcscmp(argv[1], L"save");
     IFileDialog *dialog;
     IFileOpenDialog *open;
     IShellItemArray *items;
@@ -40,15 +41,24 @@ int wmain(int argc, WCHAR **argv)
     IFileDialog_GetOptions(dialog, &options);
     IFileDialog_SetOptions(dialog, options | FOS_FORCEFILESYSTEM | (save ? 0 : FOS_ALLOWMULTISELECT));
     IFileDialog_SetFileTypes(dialog, sizeof(types) / sizeof(types[0]), types);
-    IFileDialog_SetFileTypeIndex(dialog, 1);
+    IFileDialog_SetFileTypeIndex(dialog, default_extension ? 3 : 1);
     IFileDialog_SetTitle(dialog, save ? L"Save As" : L"Open");
     IFileDialog_SetDefaultExtension(dialog, L"docx");
     if (save) IFileDialog_SetFileName(dialog, argc > 2 ? argv[2] : L"probe");
     IFileDialog_SetOkButtonLabel(dialog, save ? L"&Save" : L"&Open");
-    if (SUCCEEDED(SHGetKnownFolderItem(&FOLDERID_Documents, 0, NULL, &IID_IShellItem, (void **)&folder)))
+    if (argc > 3) hr = SHCreateItemFromParsingName(argv[3], NULL, &IID_IShellItem, (void **)&folder);
+    else hr = SHGetKnownFolderItem(&FOLDERID_Documents, 0, NULL, &IID_IShellItem, (void **)&folder);
+    if (SUCCEEDED(hr))
     {
         IFileDialog_SetFolder(dialog, folder);
         IShellItem_Release(folder);
+    }
+    else if (argc > 3)
+    {
+        printf("failed to set folder %#lx\n", hr);
+        IFileDialog_Release(dialog);
+        CoUninitialize();
+        return 1;
     }
 
     hr = IFileDialog_Show(dialog, NULL);

@@ -6,7 +6,7 @@
  * (the one Dolphin's places and settings belong to) and GNOME shows its own.
  *
  * Usage: tuxoffice-file-dialog --out FILE [--save|--open|--folder] [--multiple]
- *            [--title TEXT] [--accept LABEL] [--name NAME] [--current-folder DIR]
+ *            [--title TEXT] [--accept LABEL] [--name NAME] [--current-folder DIR] [--profile-folder DIR]
  *            [--filter "NAME<TAB>PATTERN;PATTERN"]... [--filter-index N] [--parent PID]
  *            [--parent-window PORTAL_WINDOW_ID]
  * The dialog closes by itself when process PID (the Windows program, which
@@ -28,6 +28,7 @@
 #include <poll.h>
 #include <signal.h>
 #include <unistd.h>
+#include <sys/stat.h>
 #include <sys/syscall.h>
 #include <systemd/sd-bus.h>
 
@@ -143,41 +144,53 @@ static char *xdg_user_dir(const char *name)
     return ret;
 }
 
-/* Office suggests folders of the Windows profile inside the Wine prefix
- * (drive_c/users/NAME/Documents...). Start in the matching Linux folder so
- * that documents are saved where the rest of the desktop finds them. */
-static const char *linux_folder(const char *folder)
+static bool is_directory(const char *path)
+{
+    struct stat st;
+
+    return path && !stat(path, &st) && S_ISDIR(st.st_mode);
+}
+
+/* Redirect the standard profile folders to their desktop counterparts.
+ * A subfolder or another profile's folder is a specific location. */
+static char *linux_folder(const char *folder, const char *profile)
 {
     static const struct { const char *windows, *xdg; } known[] =
     {
         { "Documents", "DOCUMENTS" }, { "Desktop", "DESKTOP" }, { "Downloads", "DOWNLOAD" },
         { "Pictures", "PICTURES" }, { "Music", "MUSIC" }, { "Videos", "VIDEOS" },
     };
-    const char *users, *name, *end;
-    char *real, *mapped;
-    size_t i;
+    const char *home = getenv("HOME"), *name;
+    char *real, *real_profile, *mapped;
+    bool in_profile;
+    size_t i, profile_len;
 
     if (!folder || !(real = realpath(folder, NULL))) return NULL;
-    if (!(users = strstr(real, "/drive_c/users/"))) return real;
-    name = users + strlen("/drive_c/users/");
-    if (!(name = strchr(name, '/'))) return getenv("HOME");
-    name++;
-    end = strchrnul(name, '/');
+    if (!profile || !(real_profile = realpath(profile, NULL))) return real;
+    profile_len = strlen(real_profile);
+    in_profile = !strncmp(real, real_profile, profile_len) && real[profile_len] == '/';
+    free(real_profile);
+    if (!in_profile) return real;
+    name = real + profile_len + 1;
     for (i = 0; i < sizeof(known) / sizeof(known[0]); i++)
     {
-        if (strlen(known[i].windows) != (size_t)(end - name) || strncmp(name, known[i].windows, end - name))
-            continue;
-        if ((mapped = xdg_user_dir(known[i].xdg)) && !access(mapped, F_OK)) return mapped;
-        free(mapped);
-        /* Without user-dirs.dirs, the folders have their English names. */
-        if (getenv("HOME") && asprintf(&mapped, "%s/%s", getenv("HOME"), known[i].windows) >= 0)
+        if (strcmp(name, known[i].windows)) continue;
+        mapped = xdg_user_dir(known[i].xdg);
+        if (!is_directory(mapped))
         {
-            if (!access(mapped, F_OK)) return mapped;
             free(mapped);
+            /* Without a usable user-dirs entry, try the English name. */
+            if (!home || asprintf(&mapped, "%s/%s", home, name) < 0) break;
+            if (!is_directory(mapped))
+            {
+                free(mapped);
+                break;
+            }
         }
-        break;
+        free(real);
+        return mapped;
     }
-    return getenv("HOME");
+    return real;
 }
 
 /* Office's patterns are Windows globs: case-insensitive, and "*.*" matches everything. */
@@ -305,12 +318,12 @@ static bool parent_gone(pid_t parent, int parent_fd)
 int main(int argc, char **argv)
 {
     const char *title = "", *accept = NULL, *name = NULL, *folder = NULL;
-    const char *parent_window = "";
+    const char *parent_window = "", *profile_folder = NULL;
     bool save = false, directory = false, multiple = false;
     sd_bus_error error = SD_BUS_ERROR_NULL;
     struct response response = { .filter = -1 };
     sd_bus_message *m = NULL, *reply = NULL;
-    char token[64], *request_path, *sender;
+    char token[64], *request_path, *sender, *current_folder;
     const char *unique, *handle;
     sd_bus *bus = NULL;
     pid_t parent = 0;
@@ -333,6 +346,7 @@ int main(int argc, char **argv)
             else if (!strcmp(arg, "--accept")) accept = value;
             else if (!strcmp(arg, "--name")) name = value;
             else if (!strcmp(arg, "--current-folder")) folder = value;
+            else if (!strcmp(arg, "--profile-folder")) profile_folder = value;
             else if (!strcmp(arg, "--filter-index")) filter_index = atoi(value);
             else if (!strcmp(arg, "--parent")) parent = atoi(value);
             else if (!strcmp(arg, "--parent-window")) parent_window = value;
@@ -385,13 +399,14 @@ int main(int argc, char **argv)
     if (save && name) sd_bus_message_append(m, "{sv}", "current_name", "s", name);
     if (multiple && !save) sd_bus_message_append(m, "{sv}", "multiple", "b", 1);
     if (directory && !save) sd_bus_message_append(m, "{sv}", "directory", "b", 1);
-    if ((folder = linux_folder(folder)))
+    if ((current_folder = linux_folder(folder, profile_folder)))
     {
         /* current_folder is a NUL-terminated byte array. */
         sd_bus_message_open_container(m, 'e', "sv");
         sd_bus_message_append(m, "s", "current_folder");
         sd_bus_message_open_container(m, 'v', "ay");
-        sd_bus_message_append_array(m, 'y', folder, strlen(folder) + 1);
+        sd_bus_message_append_array(m, 'y', current_folder, strlen(current_folder) + 1);
+        free(current_folder);
         sd_bus_message_close_container(m);
         sd_bus_message_close_container(m);
     }
