@@ -708,6 +708,7 @@ enum wine_drag_drop_call
     WINE_DRAG_DROP_DRAG,
     WINE_DRAG_DROP_DROP,
     WINE_DRAG_DROP_POST,
+    WINE_DRAG_DROP_DRAG_POINT, /* data points to a POINT in raw screen coordinates */
 };
 
 struct ntuser_property_list

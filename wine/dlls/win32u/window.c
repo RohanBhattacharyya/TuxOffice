@@ -2189,15 +2189,33 @@ static RECT get_visible_rect( HWND hwnd, BOOL shaped, UINT style, UINT ex_style,
 }
 
 
-static BOOL get_surface_rect( const RECT *visible_rect, RECT *surface_rect )
+static BOOL get_surface_rect( const RECT *visible_rect, UINT style, UINT raw_dpi, RECT *surface_rect )
 {
     RECT virtual_rect = get_virtual_screen_rect( 0, MDT_RAW_DPI );
+    int max_width = virtual_rect.right - virtual_rect.left;
+    int max_height = virtual_rect.bottom - virtual_rect.top;
 
     *surface_rect = *visible_rect;
 
+    /* A normal maximized window can be larger than the screen by its frame.
+     * Keep the full backing surface so a driver can crop the frame even when
+     * the application moves the maximized window to the work area's origin. */
+    if ((style & (WS_CHILD | WS_MAXIMIZE | WS_THICKFRAME)) == (WS_MAXIMIZE | WS_THICKFRAME) &&
+        (surface_rect->right - surface_rect->left > max_width ||
+         surface_rect->bottom - surface_rect->top > max_height))
+    {
+        UINT dpi = get_thread_dpi();
+        /* A compositor's logical size can round back to a slightly larger device size. */
+        int rounding = (raw_dpi + USER_DEFAULT_SCREEN_DPI) / (2 * USER_DEFAULT_SCREEN_DPI);
+
+        if (!dpi) dpi = raw_dpi;
+        max_width += 2 * NtUserGetSystemMetricsForDpi( SM_CXSIZEFRAME, dpi ) + rounding;
+        max_height += 2 * NtUserGetSystemMetricsForDpi( SM_CYSIZEFRAME, dpi ) + rounding;
+    }
+
     /* crop surfaces which are larger than the virtual screen rect, some applications create huge windows */
-    if ((surface_rect->right - surface_rect->left > virtual_rect.right - virtual_rect.left ||
-         surface_rect->bottom - surface_rect->top > virtual_rect.bottom - virtual_rect.top) &&
+    if ((surface_rect->right - surface_rect->left > max_width ||
+         surface_rect->bottom - surface_rect->top > max_height) &&
         !force_present_to_surface( visible_rect ) &&
         !intersect_rect( surface_rect, surface_rect, &virtual_rect ))
         return FALSE;
@@ -2294,7 +2312,7 @@ static struct window_surface *get_window_surface( HWND hwnd, UINT swp_flags, BOO
     else needs_surface = !!(style & WS_VISIBLE);
 
     if (!is_child) rects->visible = get_visible_rect( hwnd, shaped, style, ex_style, rects );
-    if (!get_surface_rect( &rects->visible, surface_rect )) needs_surface = FALSE;
+    if (!get_surface_rect( &rects->visible, style, raw_dpi, surface_rect )) needs_surface = FALSE;
     if (!get_default_window_surface( hwnd, surface_rect, &new_surface )) return NULL;
 
     is_layered = new_surface && new_surface->alpha_mask;
@@ -6425,7 +6443,7 @@ static BOOL set_raw_window_pos( HWND hwnd, RECT rect, UINT flags, BOOL internal 
 {
     TRACE( "hwnd %p, rect %s, flags %#x, internal %u\n", hwnd, wine_dbgstr_rect(&rect), flags, internal );
 
-    rect = map_rect_raw_to_virt( rect, get_thread_dpi() );
+    rect = map_window_rect_raw_to_virt( rect, get_thread_dpi() );
 
     if (internal)
     {

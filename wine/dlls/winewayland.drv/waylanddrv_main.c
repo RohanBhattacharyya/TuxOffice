@@ -119,10 +119,19 @@ static NTSTATUS waylanddrv_unix_read_events(void *arg)
 
 static NTSTATUS waylanddrv_unix_init_clipboard(void *arg)
 {
-    /* If the compositor supports zwlr_data_control_manager_v1, we don't need
-     * per-process clipboard window and handling, we can use the default clipboard
-     * window from the desktop process. */
-    if (process_wayland.zwlr_data_control_manager_v1) return STATUS_UNSUCCESSFUL;
+    if (wayland_has_data_control())
+    {
+        /* The desktop process owns the clipboard. Applications only need
+         * the core Wayland device for drag and drop. */
+        if (process_wayland.wl_data_device_manager)
+        {
+            pthread_mutex_lock(&process_wayland.seat.mutex);
+            if (!process_wayland.data_device.initialized) wayland_data_device_init();
+            pthread_mutex_unlock(&process_wayland.seat.mutex);
+            wl_display_flush(process_wayland.wl_display);
+        }
+        return STATUS_UNSUCCESSFUL; /* Skip creating the clipboard window. */
+    }
     return STATUS_SUCCESS;
 }
 

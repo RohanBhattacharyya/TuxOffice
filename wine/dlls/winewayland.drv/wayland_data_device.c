@@ -50,10 +50,14 @@ struct data_device_format
     void *(*import)(void *data, size_t size, size_t *ret_size);
 };
 
+enum data_offer_kind { DATA_OFFER_CORE, DATA_OFFER_EXT, DATA_OFFER_WLR };
+
 struct wayland_data_offer
 {
+    enum data_offer_kind kind;
     union
     {
+        struct ext_data_control_offer_v1 *ext_data_control_offer_v1;
         struct zwlr_data_control_offer_v1 *zwlr_data_control_offer_v1;
         struct wl_data_offer *wl_data_offer;
     };
@@ -70,7 +74,7 @@ static const WCHAR html_formatW[] = {'H','T','M','L',' ','F','o','r','m','a','t'
 
 /* Normalize the MIME type string by skipping inconsequential characters,
  * such as spaces and double quotes, and convert to lower case. */
-static const char *normalize_mime_type(const char *mime_type)
+static char *normalize_mime_type(const char *mime_type)
 {
     char *new_mime_type;
     const char *cur_read;
@@ -526,19 +530,23 @@ static void wayland_data_source_export(struct data_device_format *format, int fd
     free(params.data);
 }
 
-static void data_control_source_send(void *data,
-                                     struct zwlr_data_control_source_v1 *source,
-                                     const char *mime_type, int32_t fd)
+static void send_clipboard_data(const char *mime_type, int32_t fd)
 {
     struct data_device_format *format;
-    const char *normalized;
+    char *normalized;
 
-    if ((normalized = normalize_mime_type(mime_type)) &&
-        (format = data_device_format_for_mime_type(normalized)))
+    if ((normalized = normalize_mime_type(mime_type)))
     {
-        wayland_data_source_export(format, fd);
+        if ((format = data_device_format_for_mime_type(normalized))) wayland_data_source_export(format, fd);
+        free(normalized);
     }
     close(fd);
+}
+
+static void data_control_source_send(void *data, struct zwlr_data_control_source_v1 *source,
+                                     const char *mime_type, int32_t fd)
+{
+    send_clipboard_data(mime_type, fd);
 }
 
 static void data_control_source_cancelled(void *data,
@@ -548,8 +556,7 @@ static void data_control_source_cancelled(void *data,
 
     pthread_mutex_lock(&data_device->mutex);
     zwlr_data_control_source_v1_destroy(source);
-    if (source == data_device->zwlr_data_control_source_v1)
-        data_device->zwlr_data_control_source_v1 = NULL;
+    if (source == data_device->control_source) data_device->control_source = NULL;
     pthread_mutex_unlock(&data_device->mutex);
 }
 
@@ -559,23 +566,45 @@ static const struct zwlr_data_control_source_v1_listener data_control_source_lis
     data_control_source_cancelled,
 };
 
+static void ext_source_send(void *data, struct ext_data_control_source_v1 *source,
+                            const char *mime_type, int32_t fd)
+{
+    send_clipboard_data(mime_type, fd);
+}
+
+static void ext_source_cancelled(void *data, struct ext_data_control_source_v1 *source)
+{
+    struct wayland_data_device *data_device = data;
+
+    pthread_mutex_lock(&data_device->mutex);
+    ext_data_control_source_v1_destroy(source);
+    if (source == data_device->control_source) data_device->control_source = NULL;
+    pthread_mutex_unlock(&data_device->mutex);
+}
+
+static const struct ext_data_control_source_v1_listener ext_source_listener =
+{
+    ext_source_send,
+    ext_source_cancelled,
+};
+
 /**********************************************************************
  *          zwlr_data_control_offer_v1 handling
  */
 
-static void data_control_offer_offer(void *data,
-                                     struct zwlr_data_control_offer_v1 *zwlr_data_control_offer_v1,
-                                     const char *type)
+static void add_offer_mime(struct wayland_data_offer *data_offer, const char *type)
 {
-    struct wayland_data_offer *data_offer = data;
-    const char *normalized;
+    char *normalized;
     const char **p;
 
-    if ((normalized = normalize_mime_type(type)) &&
-        (p = wl_array_add(&data_offer->types, sizeof *p)))
-    {
-        *p = normalized;
-    }
+    if (!(normalized = normalize_mime_type(type))) return;
+    if ((p = wl_array_add(&data_offer->types, sizeof(*p)))) *p = normalized;
+    else free(normalized);
+}
+
+static void data_control_offer_offer(void *data, struct zwlr_data_control_offer_v1 *offer, const char *type)
+{
+    add_offer_mime(data, type);
 }
 
 static const struct zwlr_data_control_offer_v1_listener data_control_offer_listener =
@@ -585,7 +614,7 @@ static const struct zwlr_data_control_offer_v1_listener data_control_offer_liste
 
 static void data_offer_offer(void *data, struct wl_data_offer *wl_data_offer, const char *type)
 {
-    data_control_offer_offer(data, NULL, type);
+    add_offer_mime(data, type);
 }
 
 static const struct wl_data_offer_listener data_offer_listener =
@@ -593,7 +622,14 @@ static const struct wl_data_offer_listener data_offer_listener =
     data_offer_offer,
 };
 
-static void wayland_data_offer_create(void *offer_proxy)
+static void ext_offer_offer(void *data, struct ext_data_control_offer_v1 *offer, const char *type)
+{
+    add_offer_mime(data, type);
+}
+
+static const struct ext_data_control_offer_v1_listener ext_offer_listener = {ext_offer_offer};
+
+static void wayland_data_offer_create(enum data_offer_kind kind, void *offer_proxy)
 {
     struct wayland_data_offer *data_offer;
 
@@ -604,7 +640,13 @@ static void wayland_data_offer_create(void *offer_proxy)
     }
 
     wl_array_init(&data_offer->types);
-    if (process_wayland.zwlr_data_control_manager_v1)
+    data_offer->kind = kind;
+    if (kind == DATA_OFFER_EXT)
+    {
+        data_offer->ext_data_control_offer_v1 = offer_proxy;
+        ext_data_control_offer_v1_add_listener(offer_proxy, &ext_offer_listener, data_offer);
+    }
+    else if (kind == DATA_OFFER_WLR)
     {
         data_offer->zwlr_data_control_offer_v1 = offer_proxy;
         zwlr_data_control_offer_v1_add_listener(data_offer->zwlr_data_control_offer_v1,
@@ -623,7 +665,9 @@ static void wayland_data_offer_destroy(struct wayland_data_offer *data_offer)
 {
     char **p;
 
-    if (process_wayland.zwlr_data_control_manager_v1)
+    if (data_offer->kind == DATA_OFFER_EXT)
+        ext_data_control_offer_v1_destroy(data_offer->ext_data_control_offer_v1);
+    else if (data_offer->kind == DATA_OFFER_WLR)
         zwlr_data_control_offer_v1_destroy(data_offer->zwlr_data_control_offer_v1);
     else
         wl_data_offer_destroy(data_offer->wl_data_offer);
@@ -651,7 +695,11 @@ static int wayland_data_offer_get_import_fd(struct wayland_data_offer *data_offe
         fcntl(data_pipe[1], F_SETFD, FD_CLOEXEC);
     }
 
-    if (process_wayland.zwlr_data_control_manager_v1)
+    if (data_offer->kind == DATA_OFFER_EXT)
+    {
+        ext_data_control_offer_v1_receive(data_offer->ext_data_control_offer_v1, mime_type, data_pipe[1]);
+    }
+    else if (data_offer->kind == DATA_OFFER_WLR)
     {
         zwlr_data_control_offer_v1_receive(data_offer->zwlr_data_control_offer_v1,
                                            mime_type, data_pipe[1]);
@@ -681,23 +729,8 @@ static void *import_format(int fd, struct data_device_format *format, size_t *re
 
 static void wayland_data_device_destroy_clipboard_data_offer(struct wayland_data_device *data_device)
 {
-    struct wayland_data_offer *data_offer = NULL;
-
-    if (process_wayland.zwlr_data_control_manager_v1 &&
-        data_device->clipboard_zwlr_data_control_offer_v1)
-    {
-        data_offer = zwlr_data_control_offer_v1_get_user_data(
-            data_device->clipboard_zwlr_data_control_offer_v1);
-        data_device->clipboard_zwlr_data_control_offer_v1 = NULL;
-    }
-    else if (!process_wayland.zwlr_data_control_manager_v1 &&
-             data_device->clipboard_wl_data_offer)
-    {
-        data_offer = wl_data_offer_get_user_data(data_device->clipboard_wl_data_offer);
-        data_device->clipboard_wl_data_offer = NULL;
-    }
-
-    if (data_offer) wayland_data_offer_destroy(data_offer);
+    if (data_device->clipboard_offer) wayland_data_offer_destroy(data_device->clipboard_offer);
+    data_device->clipboard_offer = NULL;
 }
 
 /**********************************************************************
@@ -709,7 +742,7 @@ static void data_control_device_data_offer(
     struct zwlr_data_control_device_v1 *zwlr_data_control_device_v1,
     struct zwlr_data_control_offer_v1 *zwlr_data_control_offer_v1)
 {
-    wayland_data_offer_create(zwlr_data_control_offer_v1);
+    wayland_data_offer_create(DATA_OFFER_WLR, zwlr_data_control_offer_v1);
 }
 
 static void handle_selection(struct wayland_data_device *data_device,
@@ -772,13 +805,7 @@ static void handle_selection(struct wayland_data_device *data_device,
 done:
     pthread_mutex_lock(&data_device->mutex);
     wayland_data_device_destroy_clipboard_data_offer(data_device);
-    if (data_offer)
-    {
-        if (process_wayland.zwlr_data_control_manager_v1)
-            data_device->clipboard_zwlr_data_control_offer_v1 = data_offer->zwlr_data_control_offer_v1;
-        else
-            data_device->clipboard_wl_data_offer = data_offer->wl_data_offer;
-    }
+    data_device->clipboard_offer = data_offer;
     pthread_mutex_unlock(&data_device->mutex);
 
 }
@@ -795,8 +822,14 @@ static void data_control_device_selection(
 }
 
 static void data_control_device_finished(
-    void *data, struct zwlr_data_control_device_v1 *zwlr_data_control_device_v1)
+    void *data, struct zwlr_data_control_device_v1 *device)
 {
+    struct wayland_data_device *data_device = data;
+
+    pthread_mutex_lock(&data_device->mutex);
+    zwlr_data_control_device_v1_destroy(device);
+    if (data_device->control_device == device) data_device->control_device = NULL;
+    pthread_mutex_unlock(&data_device->mutex);
 }
 
 static const struct zwlr_data_control_device_v1_listener data_control_device_listener =
@@ -804,6 +837,46 @@ static const struct zwlr_data_control_device_v1_listener data_control_device_lis
     data_control_device_data_offer,
     data_control_device_selection,
     data_control_device_finished,
+};
+
+static void ext_device_data_offer(void *data, struct ext_data_control_device_v1 *device,
+                                  struct ext_data_control_offer_v1 *offer)
+{
+    wayland_data_offer_create(DATA_OFFER_EXT, offer);
+}
+
+static void ext_device_selection(void *data, struct ext_data_control_device_v1 *device,
+                                 struct ext_data_control_offer_v1 *offer)
+{
+    handle_selection(data, offer ? ext_data_control_offer_v1_get_user_data(offer) : NULL);
+}
+
+static void ext_device_finished(void *data, struct ext_data_control_device_v1 *device)
+{
+    struct wayland_data_device *data_device = data;
+
+    pthread_mutex_lock(&data_device->mutex);
+    ext_data_control_device_v1_destroy(device);
+    if (data_device->control_device == device) data_device->control_device = NULL;
+    pthread_mutex_unlock(&data_device->mutex);
+}
+
+static void ext_device_primary_selection(void *data, struct ext_data_control_device_v1 *device,
+                                         struct ext_data_control_offer_v1 *offer)
+{
+    struct wayland_data_offer *data_offer;
+
+    if (!offer) return;
+    if ((data_offer = ext_data_control_offer_v1_get_user_data(offer))) wayland_data_offer_destroy(data_offer);
+    else ext_data_control_offer_v1_destroy(offer);
+}
+
+static const struct ext_data_control_device_v1_listener ext_device_listener =
+{
+    ext_device_data_offer,
+    ext_device_selection,
+    ext_device_finished,
+    ext_device_primary_selection,
 };
 
 /**********************************************************************
@@ -818,15 +891,7 @@ static void data_source_target(void *data, struct wl_data_source *source,
 static void data_source_send(void *data, struct wl_data_source *source,
                              const char *mime_type, int32_t fd)
 {
-    struct data_device_format *format;
-    const char *normalized;
-
-    if ((normalized = normalize_mime_type(mime_type)) &&
-        (format = data_device_format_for_mime_type(normalized)))
-    {
-        wayland_data_source_export(format, fd);
-    }
-    close(fd);
+    send_clipboard_data(mime_type, fd);
 }
 
 static void data_source_cancelled(void *data, struct wl_data_source *source)
@@ -1001,8 +1066,8 @@ static void dnd_update_position(wl_fixed_t x, wl_fixed_t y)
     point.y += data->wayland_surface->window.rect.top + shown.top;
     wayland_win_data_release(data);
 
-    effect = NtUserMessageCall(dnd_hwnd, WINE_DRAG_DROP_DRAG, MAKELONG(max(point.x, 0), max(point.y, 0)),
-                               DROPEFFECT_COPY | DROPEFFECT_MOVE | DROPEFFECT_LINK, NULL,
+    effect = NtUserMessageCall(dnd_hwnd, WINE_DRAG_DROP_DRAG_POINT, 0,
+                               DROPEFFECT_COPY | DROPEFFECT_MOVE | DROPEFFECT_LINK, &point,
                                NtUserDragDropCall, FALSE);
     TRACE("hwnd %p at %s effect %#x\n", dnd_hwnd, wine_dbgstr_point(&point), (UINT)effect);
     wl_data_offer_accept(dnd_offer->wl_data_offer, dnd_serial, effect ? dnd_mime_type : NULL);
@@ -1015,7 +1080,7 @@ static void dnd_update_position(wl_fixed_t x, wl_fixed_t y)
 static void data_device_data_offer(void *data, struct wl_data_device *wl_data_device,
                                    struct wl_data_offer *wl_data_offer)
 {
-    wayland_data_offer_create(wl_data_offer);
+    wayland_data_offer_create(DATA_OFFER_CORE, wl_data_offer);
 }
 
 static void data_device_enter(void *data, struct wl_data_device *wl_data_device,
@@ -1077,7 +1142,16 @@ static void data_device_drop(void *data, struct wl_data_device *wl_data_device)
 static void data_device_selection(void *data, struct wl_data_device *wl_data_device,
                                   struct wl_data_offer *wl_data_offer)
 {
-    handle_selection(data, wl_data_offer ? wl_data_offer_get_user_data(wl_data_offer) : NULL);
+    struct wayland_data_offer *offer = wl_data_offer ? wl_data_offer_get_user_data(wl_data_offer) : NULL;
+
+    if (wayland_has_data_control())
+    {
+        /* Core data offers are still used for drag and drop. Clipboard changes
+         * come from the desktop process's data-control device. */
+        if (offer) wayland_data_offer_destroy(offer);
+        return;
+    }
+    handle_selection(data, offer);
 }
 
 static const struct wl_data_device_listener data_device_listener =
@@ -1094,60 +1168,82 @@ void wayland_data_device_init(void)
 {
     struct wayland_data_device *data_device = &process_wayland.data_device;
     struct data_device_format *format = supported_formats;
+    struct wl_seat *seat = process_wayland.seat.wl_seat;
 
     TRACE("\n");
 
-    pthread_mutex_lock(&data_device->mutex);
-    if (process_wayland.zwlr_data_control_manager_v1)
-    {
-        if (data_device->zwlr_data_control_device_v1)
-            zwlr_data_control_device_v1_destroy(data_device->zwlr_data_control_device_v1);
-        data_device->zwlr_data_control_device_v1 =
-            zwlr_data_control_manager_v1_get_data_device(
-                process_wayland.zwlr_data_control_manager_v1,
-                process_wayland.seat.wl_seat);
-        if (data_device->zwlr_data_control_device_v1)
-        {
-            zwlr_data_control_device_v1_add_listener(
-                data_device->zwlr_data_control_device_v1, &data_control_device_listener,
-                data_device);
-        }
-    }
-    else if (process_wayland.wl_data_device_manager)
-    {
-        if (data_device->wl_data_device)
-            wl_data_device_release(data_device->wl_data_device);
-        data_device->wl_data_device =
-            wl_data_device_manager_get_data_device(
-                process_wayland.wl_data_device_manager,
-                process_wayland.seat.wl_seat);
-        if (data_device->wl_data_device)
-        {
-            wl_data_device_add_listener(data_device->wl_data_device,
-                                        &data_device_listener, data_device);
-        }
-    }
-    pthread_mutex_unlock(&data_device->mutex);
+    data_device->initialized = TRUE;
+    if (!seat) return;
 
     for (; format->mime_type; ++format)
     {
-        if (format->clipboard_format == 0)
+        if (!format->clipboard_format)
             format->clipboard_format = register_clipboard_format(format->register_name);
     }
+
+    pthread_mutex_lock(&data_device->mutex);
+    if (clipboard_hwnd && process_wayland.ext_data_control_manager_v1)
+    {
+        if (data_device->control_device) ext_data_control_device_v1_destroy(data_device->control_device);
+        data_device->control_device = ext_data_control_manager_v1_get_data_device(
+            process_wayland.ext_data_control_manager_v1, seat);
+        if (data_device->control_device)
+            ext_data_control_device_v1_add_listener(data_device->control_device, &ext_device_listener, data_device);
+    }
+    else if (clipboard_hwnd && process_wayland.zwlr_data_control_manager_v1)
+    {
+        if (data_device->control_device) zwlr_data_control_device_v1_destroy(data_device->control_device);
+        data_device->control_device = zwlr_data_control_manager_v1_get_data_device(
+            process_wayland.zwlr_data_control_manager_v1, seat);
+        if (data_device->control_device)
+            zwlr_data_control_device_v1_add_listener(data_device->control_device, &data_control_device_listener, data_device);
+    }
+    if (process_wayland.wl_data_device_manager)
+    {
+        if (data_device->wl_data_device)
+        {
+            if (wl_data_device_get_version(data_device->wl_data_device) >= WL_DATA_DEVICE_RELEASE_SINCE_VERSION)
+                wl_data_device_release(data_device->wl_data_device);
+            else wl_data_device_destroy(data_device->wl_data_device);
+        }
+        data_device->wl_data_device = wl_data_device_manager_get_data_device(process_wayland.wl_data_device_manager, seat);
+        if (data_device->wl_data_device)
+            wl_data_device_add_listener(data_device->wl_data_device, &data_device_listener, data_device);
+    }
+    pthread_mutex_unlock(&data_device->mutex);
+}
+
+static void offer_clipboard_mime(enum data_offer_kind kind, void *source, const char *mime_type)
+{
+    if (kind == DATA_OFFER_EXT) ext_data_control_source_v1_offer(source, mime_type);
+    else if (kind == DATA_OFFER_WLR) zwlr_data_control_source_v1_offer(source, mime_type);
+    else wl_data_source_offer(source, mime_type);
+}
+
+static void destroy_source(enum data_offer_kind kind, void *source)
+{
+    if (kind == DATA_OFFER_EXT) ext_data_control_source_v1_destroy(source);
+    else if (kind == DATA_OFFER_WLR) zwlr_data_control_source_v1_destroy(source);
+    else wl_data_source_destroy(source);
 }
 
 static void clipboard_update(void)
 {
     struct wayland_data_device *data_device = &process_wayland.data_device;
-    struct zwlr_data_control_source_v1 *zwlr_source = NULL;
-    struct wl_data_source *wl_source = NULL;
+    enum data_offer_kind kind = DATA_OFFER_CORE;
     UINT *formats, formats_size = 256, i;
     uint32_t serial = 0;
+    void *source;
 
-    if (process_wayland.zwlr_data_control_manager_v1)
+    if (process_wayland.ext_data_control_manager_v1)
     {
-        zwlr_source = zwlr_data_control_manager_v1_create_data_source(
-            process_wayland.zwlr_data_control_manager_v1);
+        kind = DATA_OFFER_EXT;
+        source = ext_data_control_manager_v1_create_data_source(process_wayland.ext_data_control_manager_v1);
+    }
+    else if (process_wayland.zwlr_data_control_manager_v1)
+    {
+        kind = DATA_OFFER_WLR;
+        source = zwlr_data_control_manager_v1_create_data_source(process_wayland.zwlr_data_control_manager_v1);
     }
     else
     {
@@ -1155,17 +1251,12 @@ static void clipboard_update(void)
         pthread_mutex_lock(&process_wayland.keyboard.mutex);
         if (!process_wayland.keyboard.focused_hwnd) serial = 0;
         pthread_mutex_unlock(&process_wayland.keyboard.mutex);
-        if (process_wayland.wl_data_device_manager && serial)
-        {
-            wl_source = wl_data_device_manager_create_data_source(
-                process_wayland.wl_data_device_manager);
-        }
-        else return;
+        if (!process_wayland.wl_data_device_manager || !serial) return;
+        source = wl_data_device_manager_create_data_source(process_wayland.wl_data_device_manager);
     }
 
     TRACE("\n");
-
-    if (!zwlr_source && !wl_source)
+    if (!source)
     {
         ERR("failed to create data source\n");
         return;
@@ -1183,55 +1274,47 @@ static void clipboard_update(void)
     if (!formats && formats_size)
     {
         ERR("failed to get clipboard formats\n");
-        if (wl_source) wl_data_source_destroy(wl_source);
-        else zwlr_data_control_source_v1_destroy(zwlr_source);
+        destroy_source(kind, source);
         return;
     }
 
     for (i = 0; i < formats_size; ++i)
     {
-        struct data_device_format *format =
-            data_device_format_for_clipboard_format(formats[i], NULL);
+        struct data_device_format *format = data_device_format_for_clipboard_format(formats[i], NULL);
         if (format)
         {
             TRACE("offering mime=%s for format=%u\n", format->mime_type, formats[i]);
-            if (wl_source) wl_data_source_offer(wl_source, format->mime_type);
-            else zwlr_data_control_source_v1_offer(zwlr_source, format->mime_type);
+            offer_clipboard_mime(kind, source, format->mime_type);
         }
     }
-
     free(formats);
-
-    if (wl_source)
-    {
-        wl_data_source_offer(wl_source, WINEWAYLAND_TAG_MIME_TYPE);
-        wl_data_source_add_listener(wl_source, &data_source_listener, data_device);
-    }
-    else
-    {
-        zwlr_data_control_source_v1_offer(zwlr_source, WINEWAYLAND_TAG_MIME_TYPE);
-        zwlr_data_control_source_v1_add_listener(zwlr_source, &data_control_source_listener, data_device);
-    }
+    offer_clipboard_mime(kind, source, WINEWAYLAND_TAG_MIME_TYPE);
 
     pthread_mutex_lock(&data_device->mutex);
-    /* Destroy any previous source only after setting the new source, to
-     * avoid spurious 'selection(nil)' events. */
-    if (wl_source)
+    /* Destroy the old source after setting the new one, to avoid spurious selection events. */
+    if (kind == DATA_OFFER_CORE && data_device->wl_data_device)
     {
-        if (data_device->wl_data_device)
-            wl_data_device_set_selection(data_device->wl_data_device, wl_source, serial);
-        if (data_device->wl_data_source)
-            wl_data_source_destroy(data_device->wl_data_source);
-        data_device->wl_data_source = wl_source;
+        wl_data_source_add_listener(source, &data_source_listener, data_device);
+        wl_data_device_set_selection(data_device->wl_data_device, source, serial);
+        if (data_device->wl_data_source) wl_data_source_destroy(data_device->wl_data_source);
+        data_device->wl_data_source = source;
     }
-    else
+    else if (kind != DATA_OFFER_CORE && data_device->control_device)
     {
-        if (data_device->zwlr_data_control_device_v1)
-            zwlr_data_control_device_v1_set_selection(data_device->zwlr_data_control_device_v1, zwlr_source);
-        if (data_device->zwlr_data_control_source_v1)
-            zwlr_data_control_source_v1_destroy(data_device->zwlr_data_control_source_v1);
-        data_device->zwlr_data_control_source_v1 = zwlr_source;
+        if (kind == DATA_OFFER_EXT)
+        {
+            ext_data_control_source_v1_add_listener(source, &ext_source_listener, data_device);
+            ext_data_control_device_v1_set_selection(data_device->control_device, source);
+        }
+        else
+        {
+            zwlr_data_control_source_v1_add_listener(source, &data_control_source_listener, data_device);
+            zwlr_data_control_device_v1_set_selection(data_device->control_device, source);
+        }
+        if (data_device->control_source) destroy_source(kind, data_device->control_source);
+        data_device->control_source = source;
     }
+    else destroy_source(kind, source);
     pthread_mutex_unlock(&data_device->mutex);
 
     wl_display_flush(process_wayland.wl_display);
@@ -1247,18 +1330,7 @@ static void render_format(UINT clipboard_format)
     TRACE("clipboard_format=%u\n", clipboard_format);
 
     pthread_mutex_lock(&data_device->mutex);
-    if (process_wayland.zwlr_data_control_manager_v1 &&
-        data_device->clipboard_zwlr_data_control_offer_v1)
-    {
-        data_offer = zwlr_data_control_offer_v1_get_user_data(
-            data_device->clipboard_zwlr_data_control_offer_v1);
-    }
-    else if (!process_wayland.zwlr_data_control_manager_v1 &&
-             data_device->clipboard_wl_data_offer)
-    {
-        data_offer = wl_data_offer_get_user_data(data_device->clipboard_wl_data_offer);
-    }
-
+    data_offer = data_device->clipboard_offer;
     if (data_offer &&
         (format = data_device_format_for_clipboard_format(clipboard_format,
                                                           &data_offer->types)))
@@ -1307,18 +1379,14 @@ LRESULT WAYLAND_ClipboardWindowProc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
     switch (msg)
     {
     case WM_NCCREATE:
-        /* Disable the default clipboard window in the desktop process if we are
-         * using the core wl_data_device protocol. */
-        if (!process_wayland.zwlr_data_control_manager_v1 &&
-            process_wayland.wl_data_device_manager &&
+        if (!wayland_has_data_control() && process_wayland.wl_data_device_manager &&
             !is_winewayland_clipboard_hwnd(hwnd))
-        {
             return FALSE;
-        }
-        clipboard_hwnd = hwnd;
+
         NtUserAddClipboardFormatListener(hwnd);
         pthread_mutex_lock(&process_wayland.seat.mutex);
-        if (process_wayland.seat.wl_seat) wayland_data_device_init();
+        clipboard_hwnd = hwnd;
+        wayland_data_device_init();
         pthread_mutex_unlock(&process_wayland.seat.mutex);
         return TRUE;
     case WM_CLIPBOARDUPDATE:

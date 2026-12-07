@@ -25,6 +25,7 @@
 #include "config.h"
 
 #include <assert.h>
+#include <math.h>
 #include <stdlib.h>
 
 #include "ntstatus.h"
@@ -160,13 +161,13 @@ void wayland_win_data_release(struct wayland_win_data *data)
 
 /* The frame that Windows places outside the monitor when it maximizes a
  * window, as in get_min_max_info(). */
-static SIZE wayland_maximized_frame(HWND hwnd, DWORD style)
+static SIZE wayland_maximized_frame(HWND hwnd, DWORD style, UINT dpi)
 {
     RECT frame = {0};
     SIZE size;
 
     NtUserAdjustWindowRect(&frame, (style & WS_CAPTION) == WS_CAPTION ? style & ~WS_BORDER : style,
-                           FALSE, NtUserGetWindowLongW(hwnd, GWL_EXSTYLE), NtUserGetSystemDpiForProcess(NULL));
+                           FALSE, NtUserGetWindowLongW(hwnd, GWL_EXSTYLE), dpi);
     size.cx = max(0, (int)-frame.left);
     size.cy = max(0, (int)-frame.top);
     return size;
@@ -178,6 +179,7 @@ static void wayland_win_data_get_config(struct wayland_win_data *data,
     struct wayland_win_data *root_data;
     enum wayland_surface_config_state window_state = 0;
     DWORD style = NtUserGetWindowLongW(data->hwnd, GWL_STYLE);
+    UINT dpi = NtUserGetWinMonitorDpi(data->hwnd, MDT_RAW_DPI);
 
     /* A minimized window has the small iconic rectangle far off the screen.
      * The compositor shows nothing of a minimized toplevel, and restores it
@@ -231,10 +233,11 @@ static void wayland_win_data_get_config(struct wayland_win_data *data,
     }
 
     conf->state = window_state;
+    if (!dpi) dpi = NtUserGetSystemDpiForProcess(NULL);
     conf->max_frame.cx = conf->max_frame.cy = 0;
     if (window_state == WAYLAND_SURFACE_CONFIG_STATE_MAXIMIZED && !(style & WS_CHILD))
-        conf->max_frame = wayland_maximized_frame(data->hwnd, style);
-    conf->scale = NtUserGetSystemDpiForProcess(0) / 96.0;
+        conf->max_frame = wayland_maximized_frame(data->hwnd, style, dpi);
+    conf->scale = dpi / 96.0;
     conf->visible = (style & WS_VISIBLE) == WS_VISIBLE;
     conf->managed = data->managed;
 }
@@ -806,12 +809,12 @@ done:
  * the largest one inside the region. Office's callouts trim an 11 pixel strip
  * from their region and shape a beak in it; their DirectUI child drew the
  * whole window, so the trimmed strips showed as solid bands. */
-static BOOL get_region_clip(HWND hwnd, const RECT *window, RECT *clip)
+static BOOL get_region_clip(HWND hwnd, const RECT *window, UINT raw_dpi, RECT *clip)
 {
     HRGN region;
     RGNDATA *data = NULL;
     INT64 best = 0;
-    UINT dpi, raw_dpi;
+    UINT dpi;
     int type;
 
     if (!(region = NtGdiCreateRectRgn(0, 0, 0, 0))) return FALSE;
@@ -826,7 +829,6 @@ static BOOL get_region_clip(HWND hwnd, const RECT *window, RECT *clip)
 
     /* The region is in the window's DPI, the rectangles in raw pixels. */
     dpi = NtUserGetDpiForWindow(hwnd);
-    raw_dpi = NtUserGetWinMonitorDpi(hwnd, MDT_RAW_DPI);
     if (dpi && raw_dpi && dpi != raw_dpi)
     {
         clip->left = (INT64)clip->left * raw_dpi / dpi;
@@ -864,7 +866,8 @@ void WAYLAND_WindowPosChanged(HWND hwnd, HWND insert_after, HWND owner_hint, UIN
 
     TRACE("hwnd %p new_rects %s after %p flags %08x\n", hwnd,
           debugstr_window_rects(new_rects), insert_after, swp_flags);
-    region_clipped = toplevel == hwnd && get_region_clip(hwnd, &new_rects->window, &region_clip);
+    region_clipped = toplevel == hwnd &&
+                     get_region_clip(hwnd, &new_rects->window, NtUserGetWinMonitorDpi(hwnd, MDT_RAW_DPI), &region_clip);
     if (region_clipped) TRACE("hwnd %p clips GPU children to %s\n", hwnd, wine_dbgstr_rect(&region_clip));
 
     /* Get the managed state with win_data unlocked, as is_window_managed
@@ -978,18 +981,115 @@ void WAYLAND_WindowPosChanged(HWND hwnd, HWND insert_after, HWND owner_hint, UIN
     if (toplevel) wayland_restack_client_surfaces(toplevel);
 }
 
+static void wayland_notify_dpi_change(HWND hwnd, UINT old_dpi)
+{
+    HWND buffer[32], *children = buffer;
+    UINT dpi = NtUserGetDpiForWindow(hwnd), context = NtUserGetWindowDpiAwarenessContext(hwnd);
+    ULONG count = 0, i;
+    NTSTATUS status;
+    RECT rect;
+
+    if (!dpi || dpi == old_dpi || !NTUSER_DPI_CONTEXT_IS_MONITOR_AWARE(context) ||
+        !NtUserGetWindowRect(hwnd, &rect, 0)) return;
+
+    if (NTUSER_DPI_CONTEXT_GET_VERSION(context) == 2)
+    {
+        status = NtUserBuildHwndList(0, hwnd, TRUE, TRUE, 0, ARRAY_SIZE(buffer), buffer, &count);
+        if (status == STATUS_BUFFER_TOO_SMALL && (children = malloc(count * sizeof(*children))))
+            status = NtUserBuildHwndList(0, hwnd, TRUE, TRUE, 0, count, children, &count);
+        count = status ? 0 : count - 1; /* Exclude the HWND_BOTTOM sentinel. */
+    }
+
+    /* The list is in parent-first order, so send the before messages in reverse. */
+    for (i = count; i; --i) send_message(children[i - 1], WM_DPICHANGED_BEFOREPARENT, 0, 0);
+    send_message(hwnd, WM_DPICHANGED, MAKEWPARAM(dpi, dpi), (LPARAM)&rect);
+    for (i = 0; i < count; ++i) send_message(children[i], WM_DPICHANGED_AFTERPARENT, 0, 0);
+    if (children != buffer) free(children);
+}
+
+static void wayland_move_to_output(HWND hwnd)
+{
+    struct wayland_win_data *data;
+    struct wayland_surface *surface;
+    RECT rect, output_rect;
+    MONITORINFO old = {sizeof(old)};
+    HMONITOR monitor;
+    DWORD style;
+    UINT context, dpi, old_dpi, raw_old_dpi, flags = SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOOWNERZORDER;
+    int x, y, width, height;
+    BOOL found;
+
+    if (!(data = wayland_win_data_get(hwnd))) return;
+    surface = data->wayland_surface;
+    found = surface && wayland_surface_is_toplevel(surface) &&
+            wayland_output_get_rect(&surface->output_ids, (SIZE){0}, &output_rect, &dpi);
+    rect = data->rects.window;
+    raw_old_dpi = surface ? lround(surface->window.scale * 96.0) : 0;
+    wayland_win_data_release(data);
+    if (!found || IsRectEmpty(&rect)) return;
+
+    style = NtUserGetWindowLongW(hwnd, GWL_STYLE);
+    if (!(style & WS_VISIBLE) || (style & WS_MINIMIZE)) return;
+    context = NtUserSetThreadDpiAwarenessContext(NTUSER_DPI_PER_MONITOR_AWARE);
+    monitor = NtUserMonitorFromRect(&rect, MONITOR_DEFAULTTONEAREST);
+    found = monitor && NtUserGetMonitorInfo(monitor, &old);
+    NtUserSetThreadDpiAwarenessContext(context);
+    if (!found || (EqualRect(&old.rcMonitor, &output_rect) && dpi == raw_old_dpi)) return;
+
+    /* A Wayland toplevel has no desktop position. Preserve its last known
+     * offset within the output and keep its center on the new output. */
+    x = rect.left - old.rcMonitor.left;
+    y = rect.top - old.rcMonitor.top;
+    width = rect.right - rect.left;
+    height = rect.bottom - rect.top;
+    old_dpi = NtUserGetDpiForWindow(hwnd);
+    if (!raw_old_dpi || dpi == raw_old_dpi) flags |= SWP_NOSIZE;
+    else if (style & WS_MAXIMIZE)
+    {
+        SIZE frame = wayland_maximized_frame(hwnd, style, dpi);
+        x = -frame.cx;
+        y = -frame.cy;
+        width = output_rect.right - output_rect.left + frame.cx * 2;
+        height = output_rect.bottom - output_rect.top + frame.cy * 2;
+    }
+    else
+    {
+        UINT awareness = NtUserGetWindowDpiAwarenessContext(hwnd);
+        SIZE size;
+
+        width = lround((double)width * dpi / raw_old_dpi);
+        height = lround((double)height * dpi / raw_old_dpi);
+        size = (SIZE){width, height};
+        if (NTUSER_DPI_CONTEXT_IS_MONITOR_AWARE(awareness) && NTUSER_DPI_CONTEXT_GET_VERSION(awareness) == 2 &&
+            send_message(hwnd, WM_GETDPISCALEDSIZE, dpi, (LPARAM)&size) && size.cx > 0 && size.cy > 0)
+        {
+            width = size.cx;
+            height = size.cy;
+        }
+    }
+    if (!(style & WS_MAXIMIZE))
+    {
+        x = min(max(x, 0), max(0, output_rect.right - output_rect.left - width));
+        y = min(max(y, 0), max(0, output_rect.bottom - output_rect.top - height));
+    }
+    SetRect(&rect, output_rect.left + x, output_rect.top + y,
+            output_rect.left + x + width, output_rect.top + y + height);
+    TRACE("hwnd %p moved to output %s\n", hwnd, wine_dbgstr_rect(&output_rect));
+    if (NtUserSetRawWindowPos(hwnd, rect, flags, FALSE)) wayland_notify_dpi_change(hwnd, old_dpi);
+}
+
 static void wayland_configure_window(HWND hwnd)
 {
     struct wayland_surface *surface;
     INT width, height, window_width, window_height;
     INT window_surf_width, window_surf_height;
-    UINT flags = 0;
+    UINT flags = 0, dpi, old_dpi;
     uint32_t state;
     DWORD style;
     BOOL needs_enter_size_move = FALSE;
-    BOOL needs_exit_size_move = FALSE;
+    BOOL needs_exit_size_move = FALSE, have_output = FALSE;
     struct wayland_win_data *data;
-    RECT rect;
+    RECT rect, output_rect;
 
     if (!(data = wayland_win_data_get(hwnd))) return;
     if (!(surface = data->wayland_surface))
@@ -1088,8 +1188,13 @@ static void wayland_configure_window(HWND hwnd)
             flags |= SWP_NOSIZE;
     }
 
-    wayland_surface_coords_to_window(surface, width, height,
-                                     &window_width, &window_height);
+    dpi = lround(surface->window.scale * 96.0);
+    if (state & WAYLAND_SURFACE_CONFIG_STATE_MAXIMIZED)
+        have_output = wayland_output_get_rect(&surface->output_ids, (SIZE){width, height}, &output_rect, &dpi);
+    window_width = lround(width * (dpi / 96.0));
+    window_height = lround(height * (dpi / 96.0));
+
+    rect = data->rects.window;
 
     wayland_win_data_release(data);
 
@@ -1119,34 +1224,39 @@ static void wayland_configure_window(HWND hwnd)
         flags |= SWP_NOSENDCHANGING;
     }
 
-    SetRect(&rect, 0, 0, window_width, window_height);
-    OffsetRect(&rect, data->rects.window.left, data->rects.window.top);
+    rect.right = rect.left + window_width;
+    rect.bottom = rect.top + window_height;
 
-    /* A maximized window lies on a monitor, which applications rely on, so
-     * center it on the nearest one instead of keeping its old position. */
+    /* Center a maximized window on the output that the compositor chose. */
     if ((state & WAYLAND_SURFACE_CONFIG_STATE_MAXIMIZED) && !(flags & SWP_NOSIZE))
     {
         HMONITOR hmonitor;
         MONITORINFO mi;
 
         mi.cbSize = sizeof(mi);
-        if ((hmonitor = NtUserMonitorFromRect(&rect, MONITOR_DEFAULTTONEAREST)) &&
+        if (!have_output && (hmonitor = NtUserMonitorFromRect(&rect, MONITOR_DEFAULTTONEAREST)) &&
             NtUserGetMonitorInfo(hmonitor, &mi))
         {
+            output_rect = mi.rcWork;
+            have_output = TRUE;
+        }
+        if (have_output)
+        {
             OffsetRect(&rect,
-                       mi.rcWork.left + (mi.rcWork.right - mi.rcWork.left - window_width) / 2 - rect.left,
-                       mi.rcWork.top + (mi.rcWork.bottom - mi.rcWork.top - window_height) / 2 - rect.top);
+                       output_rect.left + (output_rect.right - output_rect.left - window_width) / 2 - rect.left,
+                       output_rect.top + (output_rect.bottom - output_rect.top - window_height) / 2 - rect.top);
             flags &= ~SWP_NOMOVE;
         }
         /* and, as Windows maximizes, with its frame outside the monitor */
         if (!(style & WS_MINIMIZE) && !(state & WAYLAND_SURFACE_CONFIG_STATE_FULLSCREEN))
         {
-            SIZE frame = wayland_maximized_frame(hwnd, style);
+            SIZE frame = wayland_maximized_frame(hwnd, style, dpi);
             InflateRect(&rect, frame.cx, frame.cy);
         }
     }
 
-    NtUserSetRawWindowPos(hwnd, rect, flags, FALSE);
+    old_dpi = NtUserGetDpiForWindow(hwnd);
+    if (NtUserSetRawWindowPos(hwnd, rect, flags, FALSE)) wayland_notify_dpi_change(hwnd, old_dpi);
 }
 
 /**********************************************************************
@@ -1193,6 +1303,9 @@ LRESULT WAYLAND_WindowMessage(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         return 0;
     case WM_WAYLAND_CONFIGURE:
         wayland_configure_window(hwnd);
+        return 0;
+    case WM_WAYLAND_OUTPUT_CHANGED:
+        wayland_move_to_output(hwnd);
         return 0;
     case WM_WAYLAND_SET_FOREGROUND:
         /* The compositor restored a minimized window, from the taskbar for

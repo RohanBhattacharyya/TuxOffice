@@ -3437,7 +3437,6 @@ static void test_monitor_dpi_awareness( const struct monitor_info *infos, UINT c
         ok( aware_hwnd != NULL, "CreateWindowW failed, error %lu\n", GetLastError() );
 
         ctx = pGetWindowDpiAwarenessContext( aware_hwnd );
-        todo_wine_if(tests[i] == DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2)
         ok( ctx == cur_ctx, "GetWindowDpiAwarenessContext returned %p vs %p\n", ctx, cur_ctx );
         ret = pGetDpiForWindow( aware_hwnd );
         if (monitor_aware) ok( ret == MulDiv( 96, scale, 100 ), "GetDpiForWindow returned %u\n", ret );
@@ -3459,7 +3458,6 @@ static void test_monitor_dpi_awareness( const struct monitor_info *infos, UINT c
         ok( primary_hwnd != NULL, "CreateWindowW failed, error %lu\n", GetLastError() );
 
         ctx = pGetWindowDpiAwarenessContext( primary_hwnd );
-        todo_wine_if(tests[i] == DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2)
         ok( ctx == cur_ctx, "GetWindowDpiAwarenessContext returned %#Ix\n", (UINT_PTR)ctx );
         ret = pGetDpiForWindow( primary_hwnd );
         if (!monitor_aware) ok( ret == 96, "GetDpiForWindow returned %u\n", ret );

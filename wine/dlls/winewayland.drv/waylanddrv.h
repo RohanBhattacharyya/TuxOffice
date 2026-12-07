@@ -30,6 +30,7 @@
 #include <xkbcommon/xkbcommon.h>
 #include <xkbcommon/xkbregistry.h>
 #include "cursor-shape-v1-client-protocol.h"
+#include "ext-data-control-v1-client-protocol.h"
 #include "pointer-constraints-unstable-v1-client-protocol.h"
 #include "relative-pointer-unstable-v1-client-protocol.h"
 #include "text-input-unstable-v3-client-protocol.h"
@@ -75,6 +76,7 @@ enum wayland_window_message
     WM_WAYLAND_FOREIGN_POPUP,
     WM_WAYLAND_FOREIGN_CURSOR,
     WM_WAYLAND_RESTORE_REFUSED,
+    WM_WAYLAND_OUTPUT_CHANGED,
 };
 
 enum wayland_surface_config_state
@@ -149,21 +151,13 @@ struct wayland_seat
 
 struct wayland_data_device
 {
-    union
-    {
-        struct
-        {
-            struct zwlr_data_control_device_v1 *zwlr_data_control_device_v1;
-            struct zwlr_data_control_source_v1 *zwlr_data_control_source_v1;
-            struct zwlr_data_control_offer_v1 *clipboard_zwlr_data_control_offer_v1;
-        };
-        struct
-        {
-            struct wl_data_device *wl_data_device;
-            struct wl_data_source *wl_data_source;
-            struct wl_data_offer *clipboard_wl_data_offer;
-        };
-    };
+    struct wl_data_device *wl_data_device;
+    struct wl_data_source *wl_data_source;
+    /* The control device and source use either ext-data-control or wlr-data-control. */
+    void *control_device;
+    void *control_source;
+    struct wayland_data_offer *clipboard_offer;
+    BOOL initialized;
     pthread_mutex_t mutex;
 };
 
@@ -185,6 +179,7 @@ struct wayland
     struct zwp_pointer_constraints_v1 *zwp_pointer_constraints_v1;
     struct zwp_relative_pointer_manager_v1 *zwp_relative_pointer_manager_v1;
     struct zwp_text_input_manager_v3 *zwp_text_input_manager_v3;
+    struct ext_data_control_manager_v1 *ext_data_control_manager_v1;
     struct zwlr_data_control_manager_v1 *zwlr_data_control_manager_v1;
     struct wl_data_device_manager *wl_data_device_manager;
     struct xdg_toplevel_icon_manager_v1 *xdg_toplevel_icon_manager_v1;
@@ -199,6 +194,11 @@ struct wayland
     pthread_mutex_t output_mutex;
     LONG input_serial;
 };
+
+static inline BOOL wayland_has_data_control(void)
+{
+    return process_wayland.ext_data_control_manager_v1 || process_wayland.zwlr_data_control_manager_v1;
+}
 
 struct wayland_output_mode
 {
@@ -230,6 +230,7 @@ struct wayland_output
 };
 
 BOOL wayland_output_rect_from_logical(const RECT *logical, RECT *rect);
+BOOL wayland_output_get_rect(const struct wl_array *ids, SIZE logical_size, RECT *rect, UINT *dpi);
 BOOL wayland_screencast_cursor_pos(POINT *pos);
 
 struct wayland_surface_config
@@ -298,6 +299,7 @@ struct wayland_surface
 
     struct wl_surface *wl_surface;
     struct wp_viewport *wp_viewport;
+    struct wl_array output_ids;
     struct wayland_shm_buffer *small_icon_buffer;
     struct wayland_shm_buffer *big_icon_buffer;
     struct zxdg_exported_v2 *zxdg_exported_v2;

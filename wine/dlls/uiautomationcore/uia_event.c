@@ -178,6 +178,14 @@ static HRESULT uia_event_map_add_event(struct uia_event *event)
 
     EnterCriticalSection(&event_map_cs);
 
+    /* A provider can advise the same event again when a new node is reached.
+     * Inserting its list entry twice would make event delivery loop forever. */
+    if (event->event_map_entry || InterlockedCompareExchange(&event->event_defunct, 0, 0))
+    {
+        LeaveCriticalSection(&event_map_cs);
+        return S_OK;
+    }
+
     if (!(event_entry = uia_get_event_map_entry_for_event(event->event_id)))
     {
         if (!(event_entry = calloc(1, sizeof(*event_entry))))
@@ -1105,9 +1113,14 @@ static HRESULT WINAPI uia_event_advise_events(IWineUiaEvent *iface, BOOL advise_
      */
     if (!advise_added)
     {
-        InterlockedIncrement(&event->event_defunct);
-        uia_event_map_entry_release(event->event_map_entry);
+        struct uia_event_map_entry *entry;
+
+        EnterCriticalSection(&event_map_cs);
+        InterlockedExchange(&event->event_defunct, TRUE);
+        entry = event->event_map_entry;
         event->event_map_entry = NULL;
+        LeaveCriticalSection(&event_map_cs);
+        if (entry) uia_event_map_entry_release(entry);
 
         uia_event_clear_advisers(event);
     }

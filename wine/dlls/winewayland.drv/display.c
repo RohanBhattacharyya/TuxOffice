@@ -32,6 +32,7 @@
 
 #include "ntuser.h"
 
+#include <limits.h>
 #include <stdlib.h>
 
 WINE_DEFAULT_DEBUG_CHANNEL(waylanddrv);
@@ -39,6 +40,7 @@ WINE_DEFAULT_DEBUG_CHANNEL(waylanddrv);
 struct output_info
 {
     int x, y;
+    uint32_t id;
     struct wayland_output_state *output;
 };
 
@@ -209,10 +211,85 @@ static void get_output_info_array(struct wl_array *array)
     wl_list_for_each(output, &process_wayland.output_list, link)
     {
         if (!output->current.current_mode) continue;
-        if ((info = wl_array_add(array, sizeof(*info)))) info->output = &output->current;
+        if ((info = wl_array_add(array, sizeof(*info))))
+        {
+            info->id = output->global_id;
+            info->output = &output->current;
+        }
         else ERR("Failed to allocate space for output_info\n");
     }
     output_info_array_arrange_physical_coords(array);
+}
+
+static UINT output_dpi(const struct output_info *info, const struct output_info *primary, UINT system_dpi)
+{
+    const struct wayland_output_state *out = info->output, *main = primary->output;
+    int out_logical = max(out->logical_w, out->logical_h), main_logical = max(main->logical_w, main->logical_h);
+    int out_pixels = max(out->current_mode->width, out->current_mode->height);
+    int main_pixels = max(main->current_mode->width, main->current_mode->height);
+    UINT64 num, den;
+
+    /* Keep the selected system DPI on the primary output, including explicit
+     * scaling overrides. Apply the compositor's relative scale to the rest. */
+    if (info == primary || out_logical <= 0 || main_logical <= 0 || out_pixels <= 0 || main_pixels <= 0)
+        return system_dpi;
+    num = (UINT64)system_dpi * out_pixels * main_logical;
+    den = (UINT64)main_pixels * out_logical;
+    return max(1, (num + den / 2) / den);
+}
+
+static BOOL output_fits(const struct output_info *info, SIZE size)
+{
+    return info && info->output->logical_w >= size.cx && info->output->logical_h >= size.cy;
+}
+
+BOOL wayland_output_get_rect(const struct wl_array *ids, SIZE logical_size, RECT *rect, UINT *dpi)
+{
+    struct wl_array array;
+    struct output_info *info, *preferred = NULL;
+    const uint32_t *id;
+    int best_fit = INT_MAX;
+    BOOL found;
+
+    if (!ids->size && !logical_size.cx) return FALSE;
+    pthread_mutex_lock(&process_wayland.output_mutex);
+    get_output_info_array(&array);
+    wl_array_for_each(id, ids)
+    {
+        wl_array_for_each(info, &array)
+        {
+            if (info->id != *id) continue;
+            preferred = info;
+            break;
+        }
+        if (preferred) break;
+    }
+
+    /* A maximize configure can arrive before the surface enters its new
+     * output. If the requested size cannot fit on the previous output,
+     * use a compatible output to size the buffer for the configure. */
+    if (logical_size.cx > 0 && logical_size.cy > 0 && !output_fits(preferred, logical_size))
+    {
+        wl_array_for_each(info, &array)
+        {
+            int leftover;
+
+            if (!output_fits(info, logical_size)) continue;
+            leftover = info->output->logical_w - logical_size.cx + info->output->logical_h - logical_size.cy;
+            if (leftover >= best_fit) continue;
+            best_fit = leftover;
+            preferred = info;
+        }
+    }
+    if ((found = !!preferred))
+    {
+        SetRect(rect, preferred->x, preferred->y, preferred->x + preferred->output->current_mode->width,
+                preferred->y + preferred->output->current_mode->height);
+        if (dpi) *dpi = output_dpi(preferred, array.data, NtUserGetSystemDpiForProcess(NULL));
+    }
+    wl_array_release(&array);
+    pthread_mutex_unlock(&process_wayland.output_mutex);
+    return found;
 }
 
 /* Screen capture streams describe their area in the compositor's logical
@@ -268,15 +345,6 @@ static void wayland_add_device_gpu(const struct gdi_device_manager *device_manag
     TRACE("\n");
 
     device_manager->add_gpu(NULL, &pci_id, NULL, param);
-}
-
-static void wayland_add_device_source(const struct gdi_device_manager *device_manager,
-                                       void *param, UINT state_flags, struct output_info *output_info)
-{
-    UINT dpi = NtUserGetSystemDpiForProcess( NULL );
-    TRACE("name=%s state_flags=0x%x\n",
-          output_info->output->name, state_flags);
-    device_manager->add_source(output_info->output->name, state_flags, dpi, param);
 }
 
 static void wayland_add_device_monitor(const struct gdi_device_manager *device_manager,
@@ -343,6 +411,7 @@ static void wayland_add_device_modes(const struct gdi_device_manager *device_man
 UINT WAYLAND_UpdateDisplayDevices(const struct gdi_device_manager *device_manager, void *param)
 {
     DWORD state_flags = DISPLAY_DEVICE_ATTACHED_TO_DESKTOP | DISPLAY_DEVICE_PRIMARY_DEVICE;
+    UINT system_dpi = NtUserGetSystemDpiForProcess(NULL);
     struct wl_array output_info_array;
     struct output_info *output_info;
 
@@ -356,7 +425,8 @@ UINT WAYLAND_UpdateDisplayDevices(const struct gdi_device_manager *device_manage
 
     wl_array_for_each(output_info, &output_info_array)
     {
-        wayland_add_device_source(device_manager, param, state_flags, output_info);
+        UINT dpi = output_dpi(output_info, output_info_array.data, system_dpi);
+        device_manager->add_source(output_info->output->name, state_flags, dpi, param);
         wayland_add_device_monitor(device_manager, param, output_info);
         wayland_add_device_modes(device_manager, param, output_info);
         state_flags &= ~DISPLAY_DEVICE_PRIMARY_DEVICE;

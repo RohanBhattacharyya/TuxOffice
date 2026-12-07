@@ -3238,18 +3238,29 @@ static RECT monitors_get_union_rect( UINT dpi, MONITOR_DPI_TYPE type )
     return rect;
 }
 
-/* map a monitor rect from MDT_RAW_DPI to MDT_DEFAULT coordinates */
-RECT map_rect_raw_to_virt( RECT rect, UINT dpi_to )
+static RECT map_raw_rect_to_virt( RECT rect, RECT monitor_rect, UINT dpi_to )
 {
-    RECT pos = {rect.left, rect.top, rect.left, rect.top};
     struct monitor *monitor;
 
     if (!lock_display_devices( FALSE )) return rect;
-    if ((monitor = get_monitor_from_rect( pos, MONITOR_DEFAULTTONEAREST, 0, MDT_RAW_DPI )))
+    if ((monitor = get_monitor_from_rect( monitor_rect, MONITOR_DEFAULTTONEAREST, 0, MDT_RAW_DPI )))
         rect = map_monitor_rect( monitor, rect, 0, MDT_RAW_DPI, dpi_to, MDT_DEFAULT );
     unlock_display_devices();
 
     return rect;
+}
+
+/* map a monitor rect from MDT_RAW_DPI to MDT_DEFAULT coordinates */
+RECT map_rect_raw_to_virt( RECT rect, UINT dpi_to )
+{
+    RECT pos = {rect.left, rect.top, rect.left, rect.top};
+    return map_raw_rect_to_virt( rect, pos, dpi_to );
+}
+
+/* An overhanging window frame can lie outside the monitor hosting the window. */
+RECT map_window_rect_raw_to_virt( RECT rect, UINT dpi_to )
+{
+    return map_raw_rect_to_virt( rect, rect, dpi_to );
 }
 
 /* map a monitor rect from MDT_DEFAULT to MDT_RAW_DPI coordinates */

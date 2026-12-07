@@ -541,6 +541,68 @@ static const struct xdg_toplevel_listener xdg_toplevel_listener =
  *
  * Creates a role-less wayland surface.
  */
+static void surface_update_outputs(HWND hwnd, struct wl_surface *wl_surface, struct wl_output *wl_output, BOOL enter)
+{
+    struct wayland_win_data *data;
+    struct wayland_surface *surface;
+    struct wayland_output *output;
+    struct wl_array *ids;
+    uint32_t *values, *id;
+    size_t i, count;
+    BOOL changed = FALSE;
+
+    if (!wl_output || !(output = wl_output_get_user_data(wl_output))) return;
+    if (!(data = wayland_win_data_get(hwnd))) return;
+    if (!(surface = data->wayland_surface) || surface->wl_surface != wl_surface ||
+        !wayland_surface_is_toplevel(surface))
+    {
+        wayland_win_data_release(data);
+        return;
+    }
+
+    ids = &surface->output_ids;
+    values = ids->data;
+    count = ids->size / sizeof(*values);
+    for (i = 0; i < count; ++i)
+        if (values[i] == output->global_id) break;
+
+    if (i == count)
+    {
+        if (enter && (id = wl_array_add(ids, sizeof(*id))))
+        {
+            *id = output->global_id;
+            changed = TRUE;
+        }
+    }
+    else if (!enter)
+    {
+        ids->size -= sizeof(*values);
+        memmove(values + i, values + i + 1, (count - i - 1) * sizeof(*values));
+        changed = TRUE;
+    }
+
+    /* Keep the current output while the surface straddles two displays. */
+    changed = changed && ids->size;
+    wayland_win_data_release(data);
+    if (changed) NtUserPostMessage(hwnd, WM_WAYLAND_OUTPUT_CHANGED, 0, 0);
+}
+
+static void surface_handle_enter(void *data, struct wl_surface *surface, struct wl_output *output)
+{
+    surface_update_outputs(data, surface, output, TRUE);
+}
+
+static void surface_handle_leave(void *data, struct wl_surface *surface, struct wl_output *output)
+{
+    surface_update_outputs(data, surface, output, FALSE);
+}
+
+static const struct wl_surface_listener surface_listener =
+{
+    .enter = surface_handle_enter,
+    .leave = surface_handle_leave,
+};
+
 struct wayland_surface *wayland_surface_create(HWND hwnd)
 {
     struct wayland_surface *surface;
@@ -555,13 +617,14 @@ struct wayland_surface *wayland_surface_create(HWND hwnd)
     TRACE("surface=%p\n", surface);
 
     surface->hwnd = hwnd;
+    wl_array_init(&surface->output_ids);
     surface->wl_surface = wl_compositor_create_surface(process_wayland.wl_compositor);
     if (!surface->wl_surface)
     {
         ERR("Failed to create wl_surface Wayland surface\n");
         goto err;
     }
-    wl_surface_set_user_data(surface->wl_surface, hwnd);
+    wl_surface_add_listener(surface->wl_surface, &surface_listener, hwnd);
 
     surface->wp_viewport =
         wp_viewporter_get_viewport(process_wayland.wp_viewporter,
@@ -636,6 +699,7 @@ void wayland_surface_destroy(struct wayland_surface *surface)
 
     wl_display_flush(process_wayland.wl_display);
 
+    wl_array_release(&surface->output_ids);
     free(surface);
 }
 
@@ -842,6 +906,7 @@ void wayland_surface_clear_role(struct wayland_surface *surface)
             xdg_surface_destroy(surface->xdg_surface);
             surface->xdg_surface = NULL;
         }
+        surface->output_ids.size = 0;
         break;
 
     case WAYLAND_SURFACE_ROLE_SUBSURFACE:

@@ -2282,10 +2282,8 @@ DECL_HANDLER(create_window)
 
     if (parent && !is_desktop_window( parent ))
         dpi_context = parent->shared->dpi_context;
-    else if (!parent || !NTUSER_DPI_CONTEXT_IS_MONITOR_AWARE( req->dpi_context ))
-        dpi_context = req->dpi_context;
     else
-        dpi_context = win->shared->dpi_context;
+        dpi_context = req->dpi_context;
 
     SHARED_WRITE_BEGIN( win->shared, window_shm_t )
     {

@@ -755,14 +755,22 @@ LRESULT drag_drop_call( HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam, void 
     case WINE_DRAG_DROP_LEAVE:
         return KeUserModeCallback( NtUserDragDropLeave, 0, 0, &ret_ptr, &ret_len );
     case WINE_DRAG_DROP_DRAG:
+    case WINE_DRAG_DROP_DRAG_POINT:
     {
-        RECT rect = {LOWORD(wparam), HIWORD(wparam), LOWORD(wparam), HIWORD(wparam)};
+        POINT point = {LOWORD(wparam), HIWORD(wparam)};
         struct drag_drop_drag_params params =
         {
             .hwnd = hwnd,
             .effect = lparam,
         };
+        RECT rect;
 
+        if (msg == WINE_DRAG_DROP_DRAG_POINT)
+        {
+            if (!data) return DROPEFFECT_NONE;
+            point = *(const POINT *)data;
+        }
+        SetRect( &rect, point.x, point.y, point.x, point.y );
         rect = map_rect_raw_to_virt( rect, get_thread_dpi() );
         params.point.x = rect.left;
         params.point.y = rect.top;

@@ -674,6 +674,7 @@ struct data_object
     POINT target_pos;
     DWORD target_effect;
     IDropTarget *drop_target;
+    CO_MTA_USAGE_COOKIE mta_cookie;
 
     struct format_entry *entries_end;
     struct format_entry entries[];
@@ -869,6 +870,7 @@ static ULONG WINAPI data_object_Release( IDataObject *iface )
             IDropTarget_Release( object->drop_target );
         }
 
+        if (object->mta_cookie) CoDecrementMTAUsage( object->mta_cookie );
         free( object );
     }
 
@@ -1086,21 +1088,35 @@ static HRESULT create_stream_from_map(HANDLE map, IStream **stream)
     return hr;
 }
 
-static IDropTarget* get_droptarget_pointer(HWND hwnd)
+static IDropTarget *get_droptarget_pointer( struct data_object *object, HWND hwnd )
 {
     IDropTarget *droptarget = NULL;
+    APTTYPEQUALIFIER qualifier;
+    APTTYPE type;
     HANDLE map;
     IStream *stream;
+    HRESULT hr;
 
-    map = get_droptarget_local_handle(hwnd);
-    if(!map) return NULL;
+    if (!(map = get_droptarget_local_handle( hwnd ))) return NULL;
 
-    if(SUCCEEDED(create_stream_from_map(map, &stream)))
+    /* The display driver's event thread may receive the drag before it has
+     * used COM. Keep its implicit apartment alive until the drag ends. */
+    if (!object->mta_cookie)
     {
-        CoUnmarshalInterface(stream, &IID_IDropTarget, (void**)&droptarget);
-        IStream_Release(stream);
+        hr = CoGetApartmentType( &type, &qualifier );
+        if (hr == CO_E_NOTINITIALIZED || (SUCCEEDED(hr) && qualifier == APTTYPEQUALIFIER_IMPLICIT_MTA))
+            hr = CoIncrementMTAUsage( &object->mta_cookie );
+        if (FAILED(hr)) goto done;
     }
-    CloseHandle(map);
+
+    if (SUCCEEDED(create_stream_from_map( map, &stream )))
+    {
+        CoUnmarshalInterface( stream, &IID_IDropTarget, (void **)&droptarget );
+        IStream_Release( stream );
+    }
+
+done:
+    CloseHandle( map );
     return droptarget;
 }
 
@@ -1163,7 +1179,7 @@ void drag_drop_leave(void)
 
 DWORD drag_drop_drag( HWND hwnd, POINT point, DWORD effect )
 {
-    int accept = 0; /* Assume we're not accepting */
+    DWORD accepted = DROPEFFECT_NONE;
     POINTL pointl = {.x = point.x, .y = point.y};
     struct data_object *object;
     HRESULT hr;
@@ -1187,17 +1203,17 @@ DWORD drag_drop_drag( HWND hwnd, POINT point, DWORD effect )
             object->drop_target = NULL;
         }
 
+        object->target_effect = DROPEFFECT_NONE;
         dropTargetWindow = hwnd;
-        do { object->drop_target = get_droptarget_pointer( dropTargetWindow ); }
+        do { object->drop_target = get_droptarget_pointer( object, dropTargetWindow ); }
         while (!object->drop_target && !!(dropTargetWindow = GetParent( dropTargetWindow )));
         object->target_hwnd = hwnd;
 
         if (object->drop_target)
         {
-            DWORD effect_ignore = effect;
             hr = IDropTarget_DragEnter( object->drop_target, &object->IDataObject_iface,
-                                        MK_LBUTTON, pointl, &effect_ignore );
-            if (hr == S_OK) TRACE( "the application accepted the drop (effect = %ld)\n", effect_ignore );
+                                        MK_LBUTTON, pointl, &effect );
+            if (hr == S_OK) object->target_effect = effect;
             else
             {
                 WARN( "IDropTarget_DragEnter returned %#lx\n", hr );
@@ -1209,28 +1225,24 @@ DWORD drag_drop_drag( HWND hwnd, POINT point, DWORD effect )
     else if (object->drop_target)
     {
         hr = IDropTarget_DragOver( object->drop_target, MK_LBUTTON, pointl, &effect );
-        if (hr == S_OK) object->target_effect = effect;
-        else WARN( "IDropTarget_DragOver returned %#lx\n", hr );
+        object->target_effect = hr == S_OK ? effect : DROPEFFECT_NONE;
+        if (hr != S_OK) WARN( "IDropTarget_DragOver returned %#lx\n", hr );
     }
 
     if (object->drop_target && object->target_effect != DROPEFFECT_NONE)
-        accept = 1;
+        accepted = object->target_effect;
     else
     {
         /* fallback search for window able to accept these files. */
         FORMATETC format = {.cfFormat = CF_HDROP};
 
         if (window_accepting_files(hwnd) && SUCCEEDED(IDataObject_QueryGetData( &object->IDataObject_iface, &format )))
-        {
-            accept = 1;
-            effect = DROPEFFECT_COPY;
-        }
+            accepted = DROPEFFECT_COPY;
     }
 
-    if (!accept) effect = DROPEFFECT_NONE;
     IDataObject_Release( &object->IDataObject_iface );
 
-    return effect;
+    return accepted;
 }
 
 DWORD drag_drop_drop( HWND hwnd )
@@ -1248,11 +1260,13 @@ DWORD drag_drop_drop( HWND hwnd )
     /* Notify OLE of Drop */
     if (object->drop_target && effect != DROPEFFECT_NONE)
     {
+        IDropTarget *target = object->drop_target;
         POINTL pointl = {object->target_pos.x, object->target_pos.y};
         HRESULT hr;
 
-        hr = IDropTarget_Drop( object->drop_target, &object->IDataObject_iface,
-                               MK_LBUTTON, pointl, &effect );
+        object->drop_target = NULL;
+        hr = IDropTarget_Drop( target, &object->IDataObject_iface, MK_LBUTTON, pointl, &effect );
+        IDropTarget_Release( target );
         if (hr == S_OK)
         {
             if (effect != DROPEFFECT_NONE)
@@ -1292,17 +1306,21 @@ DWORD drag_drop_drop( HWND hwnd )
         {
             DROPFILES *drop = GlobalLock( medium.hGlobal );
             void *files = (char *)drop + drop->pFiles;
+            POINT point = object->target_pos;
             RECT rect;
 
-            drop->pt = object->target_pos;
-            drop->fNC = !ScreenToClient( hwnd, &drop->pt ) || !GetClientRect( hwnd, &rect ) || !PtInRect( &rect, drop->pt );
-            TRACE( "Sending WM_DROPFILES: hwnd %p, pt %s, fNC %u, files %p (%s)\n", hwnd,
+            drop->fNC = !ScreenToClient( hwnd_drop, &point ) || !GetClientRect( hwnd_drop, &rect ) || !PtInRect( &rect, point );
+            drop->pt = drop->fNC ? object->target_pos : point;
+            TRACE( "Sending WM_DROPFILES: hwnd %p, pt %s, fNC %u, files %p (%s)\n", hwnd_drop,
                    wine_dbgstr_point( &drop->pt), drop->fNC, files, debugstr_w(files) );
             GlobalUnlock( medium.hGlobal );
 
-            PostMessageW( hwnd, WM_DROPFILES, (WPARAM)medium.hGlobal, 0 );
-            accept = 1;
-            effect = DROPEFFECT_COPY;
+            if (PostMessageW( hwnd_drop, WM_DROPFILES, (WPARAM)medium.hGlobal, 0 ))
+            {
+                accept = 1;
+                effect = DROPEFFECT_COPY;
+            }
+            else GlobalFree( medium.hGlobal );
         }
     }
 
