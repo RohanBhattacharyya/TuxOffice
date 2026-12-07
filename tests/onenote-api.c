@@ -106,6 +106,7 @@ int wmain(int argc, WCHAR **argv)
             {FALSE, VARIANT_FALSE}, {TRUE, VARIANT_FALSE}, {TRUE, VARIANT_TRUE},
         };
         OLECHAR *names[1] = {(OLECHAR *)L"FindPages"};
+        BOOL found = FALSE;
         unsigned int i;
         DISPID id;
 
@@ -125,12 +126,16 @@ int wmain(int argc, WCHAR **argv)
             hr = IDispatch_GetIDsOfNames(app, &IID_NULL, names, 1, LOCALE_USER_DEFAULT, &id);
             if (SUCCEEDED(hr))
                 hr = IDispatch_Invoke(app, id, &IID_NULL, LOCALE_USER_DEFAULT, DISPATCH_METHOD, &params, NULL, &info, &error);
+            found = SUCCEEDED(hr) && results && page && wcsstr(results, page);
             printf("INFO FindPages notebook=%d unindexed=%d hr=%#lx scode=%#lx found=%d\n", tries[i].notebook,
-                    tries[i].unindexed != VARIANT_FALSE, hr, info.scode, results && wcsstr(results, L"<one:Page") != NULL);
+                    tries[i].unindexed != VARIANT_FALSE, hr, info.scode, found);
             SysFreeString(info.bstrSource); SysFreeString(info.bstrDescription); SysFreeString(info.bstrHelpFile);
-            if (SUCCEEDED(hr)) break;
+            SysFreeString(results);
+            VariantClear(&b[4]);
+            VariantClear(&b[5]);
+            if (found) break;
         }
-        check("search", hr, TRUE);
+        check("search", hr, found);
     }
 
     /* Publish(hierarchy, target, format, formatDetails) */

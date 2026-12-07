@@ -664,6 +664,37 @@ static IPSFactoryBuffer *test_NdrDllGetClassObject(void)
     return ppsf;
 }
 
+static void test_readonly_proxy_table(void)
+{
+    CStdPSFactoryBuffer psfactory = {0};
+    IPSFactoryBuffer *factory;
+    PCInterfaceProxyVtblList proxies[1];
+    PCInterfaceStubVtblList stubs[] = { &if1_stub_vtbl };
+    const PCInterfaceName names[] = { "if1" };
+    const IID *bases[] = { &IID_IUnknown };
+    ProxyFileInfo info = { proxies, stubs, names, bases, iid_lookup, 1, 1 };
+    const ProxyFileInfo *files[] = { &info, NULL };
+    void *table;
+    DWORD protection;
+    HRESULT hr;
+
+    table = VirtualAlloc(NULL, sizeof(if1_proxy_vtbl), MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
+    ok(!!table, "VirtualAlloc failed, error %lu\n", GetLastError());
+    if (!table) return;
+    memcpy(table, &if1_proxy_vtbl, sizeof(if1_proxy_vtbl));
+    if (VirtualProtect(table, sizeof(if1_proxy_vtbl), PAGE_READONLY, &protection))
+    {
+        proxies[0] = table;
+        hr = NdrDllGetClassObject(&CLSID_psfact, &IID_IPSFactoryBuffer, (void **)&factory, files,
+                                  &CLSID_psfact, &psfactory);
+        ok(hr == S_OK, "got %#lx\n", hr);
+        if (SUCCEEDED(hr)) IPSFactoryBuffer_Release(factory);
+        ok(!memcmp(table, &if1_proxy_vtbl, sizeof(if1_proxy_vtbl)), "read-only proxy table changed\n");
+    }
+    else ok(0, "VirtualProtect failed, error %lu\n", GetLastError());
+    VirtualFree(table, 0, MEM_RELEASE);
+}
+
 static int base_buffer_invoke_called;
 static HRESULT WINAPI base_buffer_Invoke(IRpcStubBuffer *This, RPCOLEMESSAGE *msg, IRpcChannelBuffer *channel)
 {
@@ -1564,6 +1595,7 @@ START_TEST( cstub )
     OleInitialize(NULL);
 
     ppsf = test_NdrDllGetClassObject();
+    test_readonly_proxy_table();
     test_NdrStubForwardingFunction();
     test_CreateProxy(ppsf);
     test_CreateStub(ppsf);

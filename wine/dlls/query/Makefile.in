@@ -1,5 +1,5 @@
 MODULE    = query.dll
-IMPORTS   = uuid
+IMPORTS   = ole32 shlwapi advapi32 uuid
 
 EXTRADLLFLAGS = -Wb,--prefer-native
 

@@ -488,7 +488,9 @@ NTSTATUS WINAPI RtlQueryRegistryValues(IN ULONG RelativeTo, IN PCWSTR Path,
     NTSTATUS status=STATUS_SUCCESS, ret = STATUS_SUCCESS;
     INT i;
 
-    TRACE("(%ld, %s, %p, %p, %p)\n", RelativeTo, debugstr_w(Path), QueryTable, Context, Environment);
+    TRACE("(%ld, %s, %p, %p, %p)\n", RelativeTo,
+          RelativeTo & RTL_REGISTRY_HANDLE ? wine_dbg_sprintf("%p", Path) : debugstr_w(Path),
+          QueryTable, Context, Environment);
 
     if(Path == NULL)
         return STATUS_INVALID_PARAMETER;
@@ -503,9 +505,19 @@ NTSTATUS WINAPI RtlQueryRegistryValues(IN ULONG RelativeTo, IN PCWSTR Path,
         handle = topkey;
     }
 
-    /* Process query table entries */
-    for (; QueryTable->QueryRoutine != NULL || QueryTable->Name != NULL; ++QueryTable)
+    /* An entry needs a callback or a subkey or direct query flag. */
+    for (; QueryTable->QueryRoutine
+           || (QueryTable->Flags & (RTL_QUERY_REGISTRY_SUBKEY | RTL_QUERY_REGISTRY_DIRECT)); ++QueryTable)
     {
+        const WCHAR *name = QueryTable->Name;
+
+        if ((QueryTable->Flags & RTL_QUERY_REGISTRY_DIRECT)
+            && (!name || (QueryTable->Flags & RTL_QUERY_REGISTRY_SUBKEY) || QueryTable->QueryRoutine))
+        {
+            ret = STATUS_INVALID_PARAMETER;
+            goto out;
+        }
+
         if (QueryTable->Flags &
             (RTL_QUERY_REGISTRY_SUBKEY | RTL_QUERY_REGISTRY_TOPKEY))
         {
@@ -515,13 +527,25 @@ NTSTATUS WINAPI RtlQueryRegistryValues(IN ULONG RelativeTo, IN PCWSTR Path,
 
             if (QueryTable->Flags & RTL_QUERY_REGISTRY_SUBKEY)
             {
+                OBJECT_ATTRIBUTES attr;
+                UNICODE_STRING subkey;
+
                 handle = 0;
-                status = RTL_GetKeyHandle(PtrToUlong(QueryTable->Name), Path, &handle);
-                if(status != STATUS_SUCCESS)
+                if (!name)
+                {
+                    ret = STATUS_INVALID_PARAMETER;
+                    goto out;
+                }
+                RtlInitUnicodeString(&subkey, name);
+                InitializeObjectAttributes(&attr, &subkey, OBJ_CASE_INSENSITIVE, topkey, NULL);
+                status = NtOpenKey(&handle, MAXIMUM_ALLOWED, &attr);
+                if (status != STATUS_SUCCESS)
                 {
                     ret = status;
                     goto out;
                 }
+                if (!QueryTable->QueryRoutine) continue;
+                name = NULL;
             }
             else
                 handle = topkey;
@@ -544,7 +568,7 @@ NTSTATUS WINAPI RtlQueryRegistryValues(IN ULONG RelativeTo, IN PCWSTR Path,
             continue;
         }
 
-        if (QueryTable->Name == NULL)
+        if (name == NULL)
         {
             if (QueryTable->Flags & RTL_QUERY_REGISTRY_DIRECT)
             {
@@ -557,8 +581,6 @@ NTSTATUS WINAPI RtlQueryRegistryValues(IN ULONG RelativeTo, IN PCWSTR Path,
             {
                 status = NtEnumerateValueKey(handle, i,
                     KeyValueFullInformation, pInfo, buflen, &len);
-                if (status == STATUS_NO_MORE_ENTRIES)
-                    break;
                 if (status == STATUS_BUFFER_OVERFLOW ||
                     status == STATUS_BUFFER_TOO_SMALL ||
                     (status == STATUS_SUCCESS && pInfo->Type == REG_MULTI_SZ && buflen < len + 2 * sizeof(L'\0')))
@@ -566,8 +588,19 @@ NTSTATUS WINAPI RtlQueryRegistryValues(IN ULONG RelativeTo, IN PCWSTR Path,
                     buflen = len + 2 * sizeof(L'\0');
                     RtlFreeHeap(GetProcessHeap(), 0, pInfo);
                     pInfo = RtlAllocateHeap(GetProcessHeap(), 0, buflen);
-                    NtEnumerateValueKey(handle, i, KeyValueFullInformation,
+                    if (!pInfo)
+                    {
+                        ret = STATUS_NO_MEMORY;
+                        goto out;
+                    }
+                    status = NtEnumerateValueKey(handle, i, KeyValueFullInformation,
                         pInfo, buflen, &len);
+                }
+                if (status == STATUS_NO_MORE_ENTRIES) break;
+                if (status != STATUS_SUCCESS)
+                {
+                    ret = status;
+                    goto out;
                 }
 
                 status = RTL_ReportRegistryValue(pInfo, QueryTable, Context, Environment);
@@ -591,7 +624,7 @@ NTSTATUS WINAPI RtlQueryRegistryValues(IN ULONG RelativeTo, IN PCWSTR Path,
         }
         else
         {
-            RtlInitUnicodeString(&Value, QueryTable->Name);
+            RtlInitUnicodeString(&Value, name);
             status = NtQueryValueKey(handle, &Value, KeyValueFullInformation,
                 pInfo, buflen, &len);
             if (status == STATUS_BUFFER_OVERFLOW ||
@@ -636,7 +669,7 @@ out:
     RtlFreeHeap(GetProcessHeap(), 0, pInfo);
     if (handle != topkey)
         NtClose(handle);
-    NtClose(topkey);
+    if (!(RelativeTo & RTL_REGISTRY_HANDLE)) NtClose(topkey);
     return ret;
 }
 

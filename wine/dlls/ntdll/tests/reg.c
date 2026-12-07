@@ -2810,14 +2810,14 @@ static struct query_reg_values_test query_reg_values_tests[] =
     /* SUBKEY changes the current path on the fly */
     {
         {{ query_routine, RTL_QUERY_REGISTRY_SUBKEY, (WCHAR*)L"subkey" }},
-        STATUS_SUCCESS, 1, SKIP_NAME_CHECK | WINE_TODO_RET | WINE_TODO_CALLS, REG_SZ, L"Yellow"
+        STATUS_SUCCESS, 1, SKIP_NAME_CHECK, REG_SZ, L"Yellow"
     },
     {
         {
             { NULL, RTL_QUERY_REGISTRY_SUBKEY, (WCHAR*)L"subkey" },
             { query_routine, 0, (WCHAR*)L"Color" },
         },
-        STATUS_SUCCESS, 1, WINE_TODO_RET | WINE_TODO_CALLS, REG_SZ, L"Yellow"
+        STATUS_SUCCESS, 1, 0, REG_SZ, L"Yellow"
     },
     /* NOEXPAND disables variable expansion */
     {
@@ -3153,6 +3153,46 @@ static void test_RtlQueryRegistryValues(void)
     ok(status == ERROR_FILE_NOT_FOUND, "Registry value WindowsDrive should have been deleted already\n");
 }
 
+static void test_RtlQueryRegistryValues_subkeys(void)
+{
+    WCHAR first_buffer[16], second_buffer[16];
+    UNICODE_STRING first = {0, sizeof(first_buffer), first_buffer};
+    UNICODE_STRING second = {0, sizeof(second_buffer), second_buffer};
+    DWORD top = 0, unused = 0, size = sizeof(top);
+    RTL_QUERY_REGISTRY_TABLE table[] =
+    {
+        {NULL, RTL_QUERY_REGISTRY_SUBKEY, (WCHAR *)L"subkey"},
+        {NULL, RTL_QUERY_REGISTRY_DIRECT, (WCHAR *)L"Color", &first},
+        {NULL, RTL_QUERY_REGISTRY_SUBKEY, (WCHAR *)L"sibling"},
+        {NULL, RTL_QUERY_REGISTRY_DIRECT, (WCHAR *)L"Color", &second},
+        {NULL, RTL_QUERY_REGISTRY_DIRECT | RTL_QUERY_REGISTRY_TOPKEY, (WCHAR *)L"MeaningOfLife32", &top},
+        {NULL, 0, (WCHAR *)L"MeaningOfLife64"},
+        {NULL, RTL_QUERY_REGISTRY_DIRECT, (WCHAR *)L"MeaningOfLife32", &unused},
+        {0}
+    };
+    NTSTATUS status;
+    LSTATUS error;
+    HKEY key;
+
+    error = RegSetKeyValueW(HKEY_CURRENT_USER, L"WineTest\\sibling", L"Color", REG_SZ, L"Blue", sizeof(L"Blue"));
+    ok(!error, "RegSetKeyValueW returned %ld.\n", error);
+    error = RegOpenKeyExW(HKEY_CURRENT_USER, L"WineTest", 0, KEY_READ, &key);
+    ok(!error, "RegOpenKeyExW returned %ld.\n", error);
+    if (error) return;
+
+    status = pRtlQueryRegistryValues(RTL_REGISTRY_HANDLE, (const WCHAR *)key, table, NULL, NULL);
+    ok(!status, "RtlQueryRegistryValues returned %#lx.\n", status);
+    ok(first.Length == 6 * sizeof(WCHAR) && !wcscmp(first.Buffer, L"Yellow"),
+       "Unexpected first subkey value %s.\n", debugstr_wn(first.Buffer, first.Length / sizeof(WCHAR)));
+    ok(second.Length == 4 * sizeof(WCHAR) && !wcscmp(second.Buffer, L"Blue"),
+       "Unexpected sibling value %s.\n", debugstr_wn(second.Buffer, second.Length / sizeof(WCHAR)));
+    ok(top == 42, "Unexpected root value %lu.\n", top);
+    ok(!unused, "The entry after the end of the table was processed.\n");
+    error = RegQueryValueExW(key, L"MeaningOfLife32", NULL, NULL, (BYTE *)&top, &size);
+    ok(!error && top == 42, "RegQueryValueExW returned %ld, value %lu.\n", error, top);
+    RegCloseKey(key);
+}
+
 START_TEST(reg)
 {
     LSTATUS status;
@@ -3185,6 +3225,7 @@ START_TEST(reg)
     test_NtRenameKey();
     test_NtRegLoadKeyEx();
     test_RtlQueryRegistryValues();
+    test_RtlQueryRegistryValues_subkeys();
 
     status = RegDeleteTreeW(HKEY_CURRENT_USER, L"WineTest");
     ok(status == ERROR_SUCCESS, "Failed to delete the WineTest registry key: %lu\n", status);

@@ -138,6 +138,13 @@ static const IPSFactoryBufferVtbl CStdPSFactory_Vtbl =
   CStdPSFactory_CreateStub
 };
 
+static BOOL is_readonly_proxy_table( const void *table )
+{
+    MEMORY_BASIC_INFORMATION info;
+
+    if (!VirtualQuery( table, &info, sizeof(info) )) return FALSE;
+    return info.Protect == PAGE_READONLY || info.Protect == PAGE_EXECUTE_READ;
+}
 
 static void init_psfactory( CStdPSFactoryBuffer *psfac, const ProxyFileInfo **file_list )
 {
@@ -162,7 +169,9 @@ static void init_psfactory( CStdPSFactoryBuffer *psfac, const ProxyFileInfo **fi
             {
                 void **vtbl = proxies[j]->Vtbl;
                 if (file_list[i]->TableVersion > 1) vtbl++;
-                fill_delegated_proxy_table( (IUnknownVtbl *)vtbl, stubs[j]->header.DispatchTableCount );
+                /* MIDL may emit an already initialized table in a read-only section. */
+                if (!is_readonly_proxy_table( vtbl ))
+                    fill_delegated_proxy_table( (IUnknownVtbl *)vtbl, stubs[j]->header.DispatchTableCount );
                 pSrcRpcStubVtbl = (void * const *)&CStdStubBuffer_Delegating_Vtbl;
             }
 
