@@ -1525,6 +1525,67 @@ static void test_CreateGdiCompatibleTextLayout(void)
     IDWriteFactory_Release(factory);
 }
 
+static void test_gdi_compatible_kerning(void)
+{
+    static const WCHAR text[] = L"GANTT CHART";
+    static const float ppdips[] = {1.0f, 1.25f, 1.5f};
+    DWRITE_CLUSTER_METRICS clusters[ARRAY_SIZE(text)];
+    DWRITE_TEXT_METRICS metrics;
+    IDWriteTextLayout *layout;
+    IDWriteTextFormat *format;
+    IDWriteFactory *factory;
+    unsigned int i, j, mode;
+    UINT32 count;
+    HRESULT hr;
+
+    factory = create_factory();
+    hr = IDWriteFactory_CreateTextFormat(factory, L"Segoe UI", NULL, DWRITE_FONT_WEIGHT_SEMI_BOLD,
+            DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, 17.0f, L"en-us", &format);
+    ok(hr == S_OK, "Failed to create text format, hr %#lx.\n", hr);
+    if (FAILED(hr))
+    {
+        IDWriteFactory_Release(factory);
+        return;
+    }
+
+    for (i = 0; i < ARRAY_SIZE(ppdips); ++i)
+    {
+        for (mode = 0; mode < 2; ++mode)
+        {
+            hr = IDWriteFactory_CreateGdiCompatibleTextLayout(factory, text, ARRAY_SIZE(text) - 1,
+                    format, 1000.0f, 100.0f, ppdips[i], NULL, mode, &layout);
+            ok(hr == S_OK, "Failed to create text layout, hr %#lx.\n", hr);
+            if (FAILED(hr)) continue;
+
+            hr = IDWriteTextLayout_GetClusterMetrics(layout, clusters, ARRAY_SIZE(clusters), &count);
+            ok(hr == S_OK, "Failed to get cluster metrics, hr %#lx.\n", hr);
+            if (SUCCEEDED(hr))
+            {
+                for (j = 0; j < count; ++j)
+                {
+                    float width = clusters[j].width * ppdips[i];
+                    ok(fabsf(width - roundf(width)) < 0.0001f,
+                            "Mode %u, %.2f pixels per DIP, cluster %u is %.6f pixels wide.\n",
+                            mode, ppdips[i], j, width);
+                }
+            }
+            hr = IDWriteTextLayout_GetMetrics(layout, &metrics);
+            ok(hr == S_OK, "Failed to get text metrics, hr %#lx.\n", hr);
+            if (SUCCEEDED(hr) && ppdips[i] == 1.0f)
+            {
+                IDWriteTextLayout_SetMaxWidth(layout, floorf(metrics.width));
+                hr = IDWriteTextLayout_GetMetrics(layout, &metrics);
+                ok(hr == S_OK, "Failed to get text metrics, hr %#lx.\n", hr);
+                ok(metrics.lineCount == 1, "Mode %u: expected one line, got %u.\n", mode, metrics.lineCount);
+            }
+            IDWriteTextLayout_Release(layout);
+        }
+    }
+
+    IDWriteTextFormat_Release(format);
+    IDWriteFactory_Release(factory);
+}
+
 static void test_CreateTextFormat(void)
 {
     IDWriteFontCollection *collection, *syscoll;
@@ -7103,6 +7164,7 @@ START_TEST(layout)
 
     test_CreateTextLayout();
     test_CreateGdiCompatibleTextLayout();
+    test_gdi_compatible_kerning();
     test_CreateTextFormat();
     test_GetLocaleName();
     test_CreateEllipsisTrimmingSign();

@@ -2043,6 +2043,7 @@ struct sprite_visual
     IExpressionAnimation *scale_expression;
     IExpressionAnimation *offset_expression;
     IExpressionAnimation *center_expression;
+    IExpressionAnimation *transform_expression;
     IExpressionAnimation *component_expressions[11];
     struct Vector2 anchor_point;
     struct Vector2 relative_size_adjustment;
@@ -2195,6 +2196,7 @@ static ULONG WINAPI sprite_visual_Release( ISpriteVisual *iface )
         if (impl->scale_expression) IExpressionAnimation_Release( impl->scale_expression );
         if (impl->offset_expression) IExpressionAnimation_Release( impl->offset_expression );
         if (impl->center_expression) IExpressionAnimation_Release( impl->center_expression );
+        if (impl->transform_expression) IExpressionAnimation_Release( impl->transform_expression );
         if (impl->clip) ICompositionClip_Release( impl->clip );
         if (impl->shadow) ICompositionShadow_Release( impl->shadow );
         if (impl->parent_for_transform) IVisual_Release( impl->parent_for_transform );
@@ -2410,6 +2412,7 @@ static HRESULT sprite_visual_start_animation( struct sprite_visual *impl, HSTRIN
     if (!wcscmp( property, L"Scale" )) binding = &impl->scale_expression;
     else if (!wcscmp( property, L"Offset" )) binding = &impl->offset_expression;
     else if (!wcscmp( property, L"CenterPoint" )) binding = &impl->center_expression;
+    else if (!wcscmp( property, L"TransformMatrix" )) binding = &impl->transform_expression;
     if (binding)
     {
         if (*binding) IExpressionAnimation_Release( *binding );
@@ -2488,10 +2491,13 @@ static HRESULT WINAPI sprite_visual_composition_object_StopAnimation( ICompositi
     else if (!wcscmp( property, L"Scale" )) binding = &impl->scale_expression;
     else if (!wcscmp( property, L"Offset" )) binding = &impl->offset_expression;
     else if (!wcscmp( property, L"CenterPoint" )) binding = &impl->center_expression;
+    else if (!wcscmp( property, L"TransformMatrix" )) binding = &impl->transform_expression;
     if (binding && *binding)
     {
         IExpressionAnimation_Release( *binding );
         *binding = NULL;
+        if (binding == &impl->transform_expression)
+            compositor_notify_commit_needed( impl_from_ICompositor( impl->compositor ) );
     }
     return S_OK;
 }
@@ -5234,21 +5240,30 @@ static HRESULT expression_object_scalar( ICompositionObject *object,
     return hr;
 }
 
-static HRESULT expression_reference_scalar( struct expression_animation *impl, ICompositionObject *target,
-        const WCHAR *key, UINT key_length, const WCHAR *property, UINT property_length, FLOAT *value )
+static ICompositionObject *expression_reference_object( struct expression_animation *impl,
+        const WCHAR *key, UINT key_length )
 {
     struct expression_animation_reference *reference;
 
-    if (key_length == 4 && !wcsnicmp( key, L"this", 4 ) && property_length > 7 && !wcsnicmp( property, L"target.", 7 ))
-        return target ? expression_object_scalar( target, property + 7, property_length - 7, value ) : E_NOTIMPL;
     LIST_FOR_EACH_ENTRY( reference, &impl->references, struct expression_animation_reference, entry )
     {
         UINT length;
         const WCHAR *stored = WindowsGetStringRawBuffer( reference->key, &length );
         if (length == key_length && !wcsncmp( stored, key, length ))
-            return expression_object_scalar( reference->object, property, property_length, value );
+            return reference->object;
     }
-    return E_NOTIMPL;
+    return NULL;
+}
+
+static HRESULT expression_reference_scalar( struct expression_animation *impl, ICompositionObject *target,
+        const WCHAR *key, UINT key_length, const WCHAR *property, UINT property_length, FLOAT *value )
+{
+    ICompositionObject *object;
+
+    if (key_length == 4 && !wcsnicmp( key, L"this", 4 ) && property_length > 7 && !wcsnicmp( property, L"target.", 7 ))
+        return target ? expression_object_scalar( target, property + 7, property_length - 7, value ) : E_NOTIMPL;
+    object = expression_reference_object( impl, key, key_length );
+    return object ? expression_object_scalar( object, property, property_length, value ) : E_NOTIMPL;
 }
 
 static BOOL expression_identifier_char( WCHAR value )
@@ -5329,6 +5344,8 @@ static HRESULT expression_primary( struct expression_parser *parser, BOOL evalua
                 else if (length == 4 && !wcsncmp( name, L"Ceil", 4 ) && count == 1) result = ceilf( args[0] );
                 else if (length == 5 && !wcsncmp( name, L"Floor", 5 ) && count == 1) result = floorf( args[0] );
                 else if (length == 5 && !wcsncmp( name, L"Round", 5 ) && count == 1) result = roundf( args[0] );
+                else if (length == 9 && !wcsncmp( name, L"ToRadians", 9 ) && count == 1)
+                    result = args[0] * (M_PI / 180.0);
                 else if (length == 3 && !wcsncmp( name, L"Min", 3 ) && count == 2) result = fminf( args[0], args[1] );
                 else if (length == 3 && !wcsncmp( name, L"Max", 3 ) && count == 2) result = fmaxf( args[0], args[1] );
                 else if (length == 5 && !wcsncmp( name, L"Clamp", 5 ) && count == 3)
@@ -5455,6 +5472,30 @@ static HRESULT expression_animation_get_scalar( IExpressionAnimation *animation,
     return expression_animation_evaluate_scalar( animation, NULL, value );
 }
 
+static BOOL expression_consume( const WCHAR **cursor, const WCHAR *token )
+{
+    SIZE_T length = wcslen( token );
+
+    expression_skip_space( cursor );
+    if (wcsncmp( *cursor, token, length )) return FALSE;
+    *cursor += length;
+    return TRUE;
+}
+
+static HRESULT expression_vector( struct expression_animation *impl, ICompositionObject *target,
+        const WCHAR **cursor, struct Vector3 *value )
+{
+    HRESULT hr;
+
+    if (!expression_consume( cursor, L"Vector3" ) || !expression_consume( cursor, L"(" )) return E_NOTIMPL;
+    if (FAILED(hr = expression_scalar( impl, target, cursor, &value->X ))) return hr;
+    if (!expression_consume( cursor, L"," )) return E_INVALIDARG;
+    if (FAILED(hr = expression_scalar( impl, target, cursor, &value->Y ))) return hr;
+    if (!expression_consume( cursor, L"," )) return E_INVALIDARG;
+    if (FAILED(hr = expression_scalar( impl, target, cursor, &value->Z ))) return hr;
+    return expression_consume( cursor, L")" ) ? S_OK : E_INVALIDARG;
+}
+
 static HRESULT expression_animation_get_vector( IExpressionAnimation *animation, struct Vector3 *value )
 {
     struct expression_animation *impl;
@@ -5465,23 +5506,112 @@ static HRESULT expression_animation_get_vector( IExpressionAnimation *animation,
     if (animation->lpVtbl != &expression_animation_vtbl) return E_NOINTERFACE;
     impl = impl_from_IExpressionAnimation( animation );
     cursor = WindowsGetStringRawBuffer( impl->expression, NULL );
-    expression_skip_space( &cursor );
-    if (wcsncmp( cursor, L"Vector3", 7 )) return E_NOTIMPL;
-    cursor += 7;
-    expression_skip_space( &cursor );
-    if (*cursor++ != '(') return E_NOTIMPL;
-    if (FAILED(hr = expression_scalar( impl, NULL, &cursor, &result.X ))) return hr;
-    expression_skip_space( &cursor );
-    if (*cursor++ != ',') return E_NOTIMPL;
-    if (FAILED(hr = expression_scalar( impl, NULL, &cursor, &result.Y ))) return hr;
-    expression_skip_space( &cursor );
-    if (*cursor++ != ',') return E_NOTIMPL;
-    if (FAILED(hr = expression_scalar( impl, NULL, &cursor, &result.Z ))) return hr;
-    expression_skip_space( &cursor );
-    if (*cursor++ != ')') return E_NOTIMPL;
+    if (FAILED(hr = expression_vector( impl, NULL, &cursor, &result ))) return hr;
     expression_skip_space( &cursor );
     if (*cursor) return E_NOTIMPL;
     *value = result;
+    return S_OK;
+}
+
+static HRESULT expression_object_matrix( ICompositionObject *object, const WCHAR *name,
+        UINT length, struct Matrix4x4 *value )
+{
+    enum CompositionGetValueStatus status;
+    ICompositionPropertySet *properties;
+    HSTRING key;
+    HRESULT hr;
+
+    if (FAILED(hr = ICompositionObject_get_Properties( object, &properties ))) return hr;
+    if (!properties) return E_NOTIMPL;
+    if (SUCCEEDED(hr = WindowsCreateString( name, length, &key )))
+    {
+        hr = ICompositionPropertySet_TryGetMatrix4x4( properties, key, value, &status );
+        WindowsDeleteString( key );
+        if (SUCCEEDED(hr) && status != CompositionGetValueStatus_Succeeded) hr = E_NOTIMPL;
+    }
+    ICompositionPropertySet_Release( properties );
+    return hr;
+}
+
+static HRESULT expression_matrix_term( struct expression_animation *impl, ICompositionObject *target,
+        const WCHAR **cursor, struct Matrix4x4 *value )
+{
+    static const struct Matrix4x4 identity = {.M11 = 1.0f, .M22 = 1.0f, .M33 = 1.0f, .M44 = 1.0f};
+    const WCHAR *object_name, *property;
+    ICompositionObject *object;
+    struct Vector3 axis;
+    FLOAT angle, c, s, t;
+    HRESULT hr;
+
+    if (expression_consume( cursor, L"Matrix4x4.CreateFromTranslation" ))
+    {
+        if (!expression_consume( cursor, L"(" )) return E_INVALIDARG;
+        if (FAILED(hr = expression_vector( impl, target, cursor, &axis ))) return hr;
+        if (!expression_consume( cursor, L")" )) return E_INVALIDARG;
+        *value = identity;
+        value->M41 = axis.X;
+        value->M42 = axis.Y;
+        value->M43 = axis.Z;
+        return S_OK;
+    }
+    if (expression_consume( cursor, L"Matrix4x4.CreateFromAxisAngle" ))
+    {
+        if (!expression_consume( cursor, L"(" )) return E_INVALIDARG;
+        if (FAILED(hr = expression_vector( impl, target, cursor, &axis ))) return hr;
+        if (!expression_consume( cursor, L"," )) return E_INVALIDARG;
+        if (FAILED(hr = expression_scalar( impl, target, cursor, &angle ))) return hr;
+        if (!expression_consume( cursor, L")" )) return E_INVALIDARG;
+        c = cosf( angle );
+        s = sinf( angle );
+        t = 1.0f - c;
+        *value = (struct Matrix4x4)
+        {
+            c + axis.X * axis.X * t, axis.X * axis.Y * t + axis.Z * s, axis.X * axis.Z * t - axis.Y * s, 0.0f,
+            axis.Y * axis.X * t - axis.Z * s, c + axis.Y * axis.Y * t, axis.Y * axis.Z * t + axis.X * s, 0.0f,
+            axis.Z * axis.X * t + axis.Y * s, axis.Z * axis.Y * t - axis.X * s, c + axis.Z * axis.Z * t, 0.0f,
+            0.0f, 0.0f, 0.0f, 1.0f,
+        };
+        return S_OK;
+    }
+
+    object_name = *cursor;
+    while (expression_identifier_char( **cursor )) ++*cursor;
+    if (*cursor == object_name || **cursor != '.') return E_NOTIMPL;
+    object = expression_reference_object( impl, object_name, *cursor - object_name );
+    if (!object) return E_NOTIMPL;
+    property = ++*cursor;
+    while (expression_identifier_char( **cursor )) ++*cursor;
+    if (*cursor == property) return E_INVALIDARG;
+    return expression_object_matrix( object, property, *cursor - property, value );
+}
+
+static HRESULT expression_animation_get_matrix( IExpressionAnimation *animation, ICompositionObject *target,
+        struct Matrix4x4 *value )
+{
+    struct expression_animation *impl = impl_from_IExpressionAnimation( animation );
+    FLOAT left[4][4], right[4][4];
+    struct Matrix4x4 term;
+    const WCHAR *cursor;
+    UINT i, j;
+    HRESULT hr;
+
+    cursor = WindowsGetStringRawBuffer( impl->expression, NULL );
+    if (FAILED(hr = expression_matrix_term( impl, target, &cursor, &term ))) return hr;
+    memcpy( left, &term, sizeof(left) );
+    while (expression_consume( &cursor, L"*" ))
+    {
+        FLOAT product[4][4];
+
+        if (FAILED(hr = expression_matrix_term( impl, target, &cursor, &term ))) return hr;
+        memcpy( right, &term, sizeof(right) );
+        for (i = 0; i < 4; ++i)
+            for (j = 0; j < 4; ++j)
+                product[i][j] = left[i][0] * right[0][j] + left[i][1] * right[1][j] +
+                        left[i][2] * right[2][j] + left[i][3] * right[3][j];
+        memcpy( left, product, sizeof(left) );
+    }
+    if (*cursor) return E_INVALIDARG;
+    memcpy( value, left, sizeof(left) );
     return S_OK;
 }
 
@@ -13568,6 +13698,13 @@ static void visual_evaluate_expressions( struct sprite_visual *impl )
                     (FLOAT *)((BYTE *)impl + visual_components[i].offset) );
 }
 
+static const struct Matrix4x4 *visual_transform( struct sprite_visual *impl, struct Matrix4x4 *storage )
+{
+    if (impl->transform_expression && SUCCEEDED(expression_animation_get_matrix( impl->transform_expression,
+            &impl->ICompositionObject_iface, storage ))) return storage;
+    return &impl->transform_matrix;
+}
+
 struct target_snapshot
 {
     BYTE *data;
@@ -13900,6 +14037,8 @@ static HRESULT draw_composition_visual_mode( ID2D1DeviceContext *context, IVisua
     ID2D1Geometry *geometric_mask = NULL;
     ICompositionShadow *shadow;
     D2D1_MATRIX_3X2_F parent, local, transform;
+    struct Matrix4x4 matrix;
+    const struct Matrix4x4 *m;
     struct draw_frame *frame;
     BOOL moved = FALSE;
     D2D1_RECT_F drawn = {0}, earlier = {0};
@@ -13977,14 +14116,11 @@ static HRESULT draw_composition_visual_mode( ID2D1DeviceContext *context, IVisua
     impl->moved = FALSE;
     center_x = impl->center_point.X * (1.0f - impl->scale.X);
     center_y = impl->center_point.Y * (1.0f - impl->scale.Y);
-    local = (D2D1_MATRIX_3X2_F){impl->scale.X * impl->transform_matrix.M11,
-            impl->scale.X * impl->transform_matrix.M12,
-            impl->scale.Y * impl->transform_matrix.M21,
-            impl->scale.Y * impl->transform_matrix.M22,
-            center_x * impl->transform_matrix.M11 + center_y * impl->transform_matrix.M21 +
-                    impl->transform_matrix.M41 + x,
-            center_x * impl->transform_matrix.M12 + center_y * impl->transform_matrix.M22 +
-                    impl->transform_matrix.M42 + y};
+    m = visual_transform( impl, &matrix );
+    local = (D2D1_MATRIX_3X2_F){impl->scale.X * m->M11, impl->scale.X * m->M12,
+            impl->scale.Y * m->M21, impl->scale.Y * m->M22,
+            center_x * m->M11 + center_y * m->M21 + m->M41 + x,
+            center_x * m->M12 + center_y * m->M22 + m->M42 + y};
     transform = (D2D1_MATRIX_3X2_F){local._11 * parent._11 + local._12 * parent._21,
             local._11 * parent._12 + local._12 * parent._22,
             local._21 * parent._11 + local._22 * parent._21,
@@ -14452,6 +14588,7 @@ static void snapshot_visual( struct target_snapshot *snap, IVisual *visual, UINT
 {
     struct visual_collection *children;
     struct sprite_visual *impl;
+    struct Matrix4x4 matrix;
     ICompositionShadow *shadow = NULL;
     SIZE_T geometry_start, appearance_start, offset_start = 0, offset_end = 0;
     UINT64 geometry, appearance, geometry_rest;
@@ -14495,7 +14632,7 @@ static void snapshot_visual( struct target_snapshot *snap, IVisual *visual, UINT
     SNAPSHOT_FIELD( snap, impl->rotation_axis );
     SNAPSHOT_FIELD( snap, impl->scale );
     SNAPSHOT_FIELD( snap, impl->size );
-    SNAPSHOT_FIELD( snap, impl->transform_matrix );
+    snapshot_add( snap, visual_transform( impl, &matrix ), sizeof(matrix) );
     SNAPSHOT_FIELD( snap, impl->backface_visibility );
     SNAPSHOT_FIELD( snap, impl->border_mode );
     SNAPSHOT_FIELD( snap, impl->rotation_angle );

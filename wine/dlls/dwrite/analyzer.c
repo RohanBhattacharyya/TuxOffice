@@ -1724,7 +1724,7 @@ static HRESULT WINAPI dwritetextanalyzer_GetGdiCompatibleGlyphPlacements(IDWrite
             advances[i] = 0.0f;
         else
             advances[i] = fontface_get_scaled_design_advance(font_obj, measuring_mode, emSize, ppdip,
-                    transform, glyphs[i], is_sideways);
+                    transform, glyphs[i], is_sideways) * ppdip;
         offsets[i].advanceOffset = 0.0f;
         offsets[i].ascenderOffset = 0.0f;
     }
@@ -1759,6 +1759,19 @@ static HRESULT WINAPI dwritetextanalyzer_GetGdiCompatibleGlyphPlacements(IDWrite
 
     scriptprops = &dwritescripts_properties[context.script];
     hr = shape_get_positions(&context, scriptprops->scripttags);
+
+    /* GPOS adjustments use device pixels here, including the pixel offsets
+     * from OpenType device tables. Snap the final placement before returning
+     * it in DIPs so kerning does not leave fractional GDI advances. */
+    if (SUCCEEDED(hr) && ppdip > 0.0f)
+    {
+        for (i = 0; i < glyph_count; ++i)
+        {
+            advances[i] = floorf(advances[i] + 0.5f) / ppdip;
+            offsets[i].advanceOffset = floorf(offsets[i].advanceOffset + 0.5f) / ppdip;
+            offsets[i].ascenderOffset = floorf(offsets[i].ascenderOffset + 0.5f) / ppdip;
+        }
+    }
 
 failed:
     free(context.glyph_infos);

@@ -4295,8 +4295,8 @@ struct stroker
     const struct d2d_stroke_style *style;
     double width, radius, pixel, total, offset;
     BOOL merge, in_figure;
-    struct combine_point *points, *span, *rotated;
-    size_t point_count, points_size, span_count, span_size, rotated_size;
+    struct combine_point *points, *span, *first_span, *rotated;
+    size_t point_count, points_size, span_count, span_size, first_span_size, rotated_size;
     unsigned int pieces, fill_pieces;
     HRESULT hr;
 };
@@ -4640,8 +4640,9 @@ static void stroker_dash_figure(struct stroker *s, const struct combine_point *p
     D2D1_CAP_STYLE last_cap = closed ? dash_cap : style->desc.endCap;
     double position = fmod(s->offset, s->total), remaining, dx = 1.0, dy = 0.0;
     D2D1_CAP_STYLE span_start = first_cap;
+    BOOL defer_first;
     unsigned int index = 0;
-    size_t i;
+    size_t i, first_count = 0;
 
     if (position < 0.0)
         position += s->total;
@@ -4650,12 +4651,20 @@ static void stroker_dash_figure(struct stroker *s, const struct combine_point *p
         remaining = style->dashes[index] * s->width;
         if (position < remaining)
             break;
+        /* A zero-length dash at the starting phase can still have visible caps. */
+        if (!position && !remaining && !(index & 1))
+        {
+            stroker_direction(&p[0], &p[1], &dx, &dy);
+            stroker_dot(s, p[0], dx, dy, first_cap, dash_cap);
+            if (FAILED(s->hr)) return;
+        }
         position -= remaining;
         index = (index + 1) % style->dash_count;
     }
     remaining -= position;
 
     s->span_count = 0;
+    defer_first = closed && !(index & 1);
     if (!(index & 1))
         stroker_span_add(s, p[0]);
 
@@ -4674,7 +4683,24 @@ static void stroker_dash_figure(struct stroker *s, const struct combine_point *p
             if (!(index & 1))
             {
                 stroker_span_add(s, at);
-                stroker_span_end(s, dx, dy, span_start, dash_cap);
+                if (defer_first && s->span_count > 1)
+                {
+                    struct combine_point *span = s->span;
+                    size_t span_size = s->span_size;
+
+                    /* Keep the first run until we know whether the last one reaches it. */
+                    first_count = s->span_count;
+                    s->span = s->first_span;
+                    s->span_size = s->first_span_size;
+                    s->span_count = 0;
+                    s->first_span = span;
+                    s->first_span_size = span_size;
+                }
+                else
+                {
+                    stroker_span_end(s, dx, dy, span_start, dash_cap);
+                }
+                defer_first = FALSE;
             }
             left -= remaining;
             from = at;
@@ -4702,6 +4728,30 @@ static void stroker_dash_figure(struct stroker *s, const struct combine_point *p
         remaining -= left;
         if (!(index & 1))
             stroker_span_add(s, p[i + 1]);
+    }
+    if (FAILED(s->hr)) return;
+
+    if (defer_first)
+    {
+        /* No gap occurred anywhere on the perimeter. */
+        stroker_run(s, s->span, s->span_count, TRUE, dash_cap, dash_cap);
+        return;
+    }
+    if (first_count && !(index & 1) && s->span_count > 1)
+    {
+        /* The closing point is already the last point of this run. */
+        if (!d2d_array_reserve((void **)&s->span, &s->span_size,
+                s->span_count + first_count - 1, sizeof(*s->span)))
+        {
+            s->hr = E_OUTOFMEMORY;
+            return;
+        }
+        memcpy(s->span + s->span_count, s->first_span + 1, (first_count - 1) * sizeof(*s->span));
+        s->span_count += first_count - 1;
+    }
+    else if (first_count)
+    {
+        stroker_run(s, s->first_span, first_count, FALSE, dash_cap, dash_cap);
     }
     if (!(index & 1))
         stroker_span_end(s, dx, dy, span_start, last_cap);
@@ -4885,6 +4935,7 @@ HRESULT d2d_geometry_create_stroke(ID2D1Factory *factory, ID2D1Geometry *geometr
 done:
     free(s.points);
     free(s.span);
+    free(s.first_span);
     free(s.rotated);
     if (s.lines) ID2D1GeometrySink_Release(s.lines);
     if (s.fill) ID2D1GeometrySink_Release(s.fill);

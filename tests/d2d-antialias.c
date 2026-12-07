@@ -202,6 +202,44 @@ static void draw_straight_join(ID2D1RenderTarget *rt, ID2D1SolidColorBrush *brus
     ID2D1PathGeometry_Release(path);
 }
 
+static void draw_dashed_square(ID2D1RenderTarget *rt, ID2D1SolidColorBrush *brush,
+        float x, float y, float size, const float dashes[2], D2D1_CAP_STYLE cap, D2D1_FIGURE_END end)
+{
+    const D2D1_POINT_2F points[] = {{x, y}, {x + size, y}, {x + size, y + size}, {x, y + size}, {x, y}};
+    const D2D1_STROKE_STYLE_PROPERTIES desc = {D2D1_CAP_STYLE_FLAT, D2D1_CAP_STYLE_FLAT, cap,
+            D2D1_LINE_JOIN_MITER, 10.0f, D2D1_DASH_STYLE_CUSTOM, 0.0f};
+    ID2D1StrokeStyle *style;
+    ID2D1PathGeometry *path;
+    ID2D1GeometrySink *sink;
+
+    ID2D1Factory_CreateStrokeStyle(factory, &desc, dashes, 2, &style);
+    ID2D1Factory_CreatePathGeometry(factory, &path);
+    ID2D1PathGeometry_Open(path, &sink);
+    ID2D1GeometrySink_BeginFigure(sink, points[0], D2D1_FIGURE_BEGIN_HOLLOW);
+    ID2D1GeometrySink_AddLines(sink, points + 1, end == D2D1_FIGURE_END_CLOSED ? 3 : 4);
+    ID2D1GeometrySink_EndFigure(sink, end);
+    ID2D1GeometrySink_Close(sink);
+    ID2D1RenderTarget_DrawGeometry(rt, (ID2D1Geometry *)path, (ID2D1Brush *)brush, 6.0f, style);
+    ID2D1GeometrySink_Release(sink);
+    ID2D1PathGeometry_Release(path);
+    ID2D1StrokeStyle_Release(style);
+}
+
+static void draw_dash_closure(ID2D1RenderTarget *rt, ID2D1SolidColorBrush *brush)
+{
+    const float dashes[] = {4.0f, 1.0f}, long_dash[] = {30.0f, 1.0f}, dots[] = {0.0f, 2.0f};
+
+    /* At width 6, the 24-pixel dash and 6-pixel gap leave ink at the end
+     * of a 72-pixel perimeter and a gap at the end of an 88-pixel one. */
+    draw_dashed_square(rt, brush, 20, 20, 18, dashes, D2D1_CAP_STYLE_FLAT, D2D1_FIGURE_END_CLOSED);
+    draw_dashed_square(rt, brush, 72, 20, 22, dashes, D2D1_CAP_STYLE_FLAT, D2D1_FIGURE_END_CLOSED);
+    draw_dashed_square(rt, brush, 122, 20, 18, long_dash, D2D1_CAP_STYLE_FLAT, D2D1_FIGURE_END_CLOSED);
+    draw_dashed_square(rt, brush, 20, 65, 18, dashes, D2D1_CAP_STYLE_FLAT, D2D1_FIGURE_END_OPEN);
+    draw_dashed_square(rt, brush, 72, 65, 19, dots, D2D1_CAP_STYLE_ROUND, D2D1_FIGURE_END_CLOSED);
+    ID2D1SolidColorBrush_SetOpacity(brush, 0.5f);
+    draw_dashed_square(rt, brush, 122, 65, 18, dashes, D2D1_CAP_STYLE_FLAT, D2D1_FIGURE_END_CLOSED);
+}
+
 /* Dpi 120 as at 125%: 2.25 pt = 3 DIPs wide = 3.75 px; 0.75 pt = 1.25 px. */
 static void draw_dpi(ID2D1RenderTarget *rt, ID2D1SolidColorBrush *brush)
 {
@@ -349,6 +387,18 @@ int main(void)
     }
     sprintf(text, "stroked cubic Bézier ellipse: darkest pixel off the ring %.3f", worst);
     check(worst < 0.02f, text);
+    free(data);
+
+    data = render(draw_dash_closure, 96.0f, &stride);
+    check(cov(data, stride, 18, 18) > 0.99f, "a dash crossing a closed figure's first corner has a miter");
+    check(cov(data, stride, 70, 18) < 0.01f && cov(data, stride, 71, 22) < 0.01f
+            && cov(data, stride, 73, 17) > 0.99f, "a gap before the closure leaves the first dash capped");
+    check(cov(data, stride, 120, 18) > 0.99f, "a single dash covering the full perimeter closes");
+    check(cov(data, stride, 18, 63) < 0.01f, "an open figure with coincident endpoints keeps its caps");
+    check(cov(data, stride, 70, 63) > 0.85f && cov(data, stride, 77, 64) < 0.01f,
+            "round dots include the start of a closed figure");
+    check(fabsf(cov(data, stride, 120, 63) - 0.5f) < 0.02f
+            && fabsf(cov(data, stride, 123, 66) - 0.5f) < 0.02f, "a translucent dash covers its first corner once");
     free(data);
 
     data = render(draw_straight_join, 96.0f, &stride);
