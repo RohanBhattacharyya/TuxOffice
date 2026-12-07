@@ -56,7 +56,7 @@ kwin_egl=${kwin_egl:-}
 unset DISPLAY
 # Sizes are logical: 2048x1280 at 1.25 is the 2560x1600 panel of the live desktop.
 ${kwin_egl:+env __EGL_VENDOR_LIBRARY_FILENAMES=$kwin_egl} kwin_wayland --virtual --socket "$WAYLAND_DISPLAY" --width "${TUXOFFICE_TEST_WIDTH:-2048}" \
-  --height "${TUXOFFICE_TEST_HEIGHT:-1280}" --scale 1.25 \
+  --height "${TUXOFFICE_TEST_HEIGHT:-1280}" --output-count "${TUXOFFICE_TEST_OUTPUT_COUNT:-1}" --scale 1.25 \
   --no-lockscreen --no-global-shortcuts --no-kactivities >"$TUX_KWIN_LOG" 2>&1 &
 compositor=$!
 export TUX_KWIN_PID="$compositor"

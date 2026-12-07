@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- SPDX-License-Identifier: LGPL-2.1-or-later -->
+<mime-info xmlns="http://www.freedesktop.org/standards/shared-mime-info">
+  <mime-type type="application/vnd.ms-outlook">
+    <comment>Microsoft Outlook message</comment>
+    <sub-class-of type="application/x-ole-storage"/>
+    <glob pattern="*.msg"/>
+  </mime-type>
+</mime-info>

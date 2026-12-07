@@ -1,24 +1,27 @@
 # SPDX-License-Identifier: LGPL-2.1-or-later
-"""Download an Office Click-to-Run source tree natively.
-
-Usage: c2rfetch.py DEST CHANNEL ARCH LANG [LANG...]
-Prints the downloaded build version on stdout.
+"""Prepare an ODT configuration and download its Click-to-Run source tree.
 
 Click-to-Run's own downloader under Wine manages ~100 KiB/s; plain parallel
 curl against the same CDN saturates the link. The resulting tree is the
 layout ODT expects for <Add SourcePath=...>.
 """
+import argparse
 import json
-import os
+from pathlib import Path
+import re
 import subprocess
 import sys
+import xml.etree.ElementTree as ET
 from concurrent.futures import ThreadPoolExecutor
 
 RELEASES = "https://clients.config.office.net/releases/v1.0/OfficeReleases"
 CHANNELS = {
     "Current": "492350f6-3a01-4f97-b9c0-c7c6ddf67d60",
+    "CurrentPreview": "64256afe-f5d9-4f86-8936-8840a6a4f5be",
+    "BetaChannel": "5440fd1f-7ecb-4221-8110-145efaa6372f",
     "MonthlyEnterprise": "55336b82-a18d-4dd6-b5f6-9e5095c314a6",
     "SemiAnnual": "7ffbc6bf-bc32-4f92-8982-f9dd17fd3114",
+    "SemiAnnualPreview": "b8f9b850-328d-4355-9145-c59439a0c4cf",
     "PerpetualVL2024": "7983bac0-e531-40cf-be00-fd24fe66619c",
     "PerpetualVL2021": "5030841d-c919-4594-8d2d-84ae4f96e58e",
 }
@@ -36,38 +39,116 @@ def latest(channel):
     # The release service rejects urllib's default user agent; curl is fine.
     out = subprocess.run(["curl", "-fsSL", RELEASES], check=True, capture_output=True).stdout
     for c in json.loads(out):
-        if c["channelId"] == channel:
+        if c["channelId"] in (channel, CHANNELS[channel]):
             return c["latestVersion"]
     raise SystemExit("unknown channel: %s" % channel)
 
 
 def fetch(url, dest):
-    os.makedirs(os.path.dirname(dest), exist_ok=True)
-    # -C - resumes interrupted downloads; size check below catches truncation.
-    subprocess.run(["curl", "-fsSL", "--retry", "5", "-C", "-", "-o", dest, url], check=True)
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    # Older versions wrote directly to the final filename. Resume those
+    # files too, since a download interrupted by an earlier installer may
+    # otherwise look like a cache hit.
+    part = dest if dest.is_file() else dest.with_name(dest.name + ".part")
+    subprocess.run(["curl", "-fsSL", "--retry", "5", "-C", "-", "-o", part, url], check=True)
+    if part != dest:
+        part.replace(dest)
     return dest
 
 
-def main():
-    dest, channel, arch, *langs = sys.argv[1:]
-    bits = "64" if arch in ("64", "x64") else "32"
+def download(dest, channel, bits, version, languages):
     xarch = "x64" if bits == "64" else "x86"
-    ver = latest(channel)
-    base = "http://officecdn.microsoft.com/pr/%s/Office/Data" % CHANNELS[channel]
-    out = os.path.join(dest, "Office", "Data")
-
-    files = ["v%s.cab" % bits, "v%s_%s.cab" % (bits, ver)]
-    vfiles = ["i%s0.cab" % bits, "s%s0.cab" % bits, "stream.%s.x-none.dat" % xarch]
-    for lang in langs:
-        lcid = LCIDS[lang.lower()]
-        vfiles += ["i%s%d.cab" % (bits, lcid), "s%s%d.cab" % (bits, lcid), "stream.%s.%s.dat" % (xarch, lang.lower())]
-    jobs = [(base + "/" + f, os.path.join(out, f)) for f in files]
-    jobs += [("%s/%s/%s" % (base, ver, f), os.path.join(out, ver, f)) for f in vfiles]
+    base = f"https://officecdn.microsoft.com/pr/{CHANNELS[channel]}/Office/Data"
+    out = dest / "Office" / "Data"
+    # The channel's unversioned index may point at a newer build.
+    index = f"v{bits}_{version}.cab"
+    files = [f"i{bits}0.cab", f"s{bits}0.cab", f"stream.{xarch}.x-none.dat"]
+    for lang in languages:
+        lcid = LCIDS[lang]
+        files += [f"i{bits}{lcid}.cab", f"s{bits}{lcid}.cab", f"stream.{xarch}.{lang}.dat"]
+    jobs = [(f"{base}/{index}", out / index)]
+    jobs += [(f"{base}/{version}/{name}", out / version / name) for name in files]
 
     with ThreadPoolExecutor(max_workers=8) as pool:
         for path in pool.map(lambda j: fetch(*j), jobs):
-            print("  " + os.path.relpath(path, dest), file=sys.stderr)
-    print(ver)
+            print(f"  {path.relative_to(dest)}", file=sys.stderr)
+
+
+def prepare(config, addons, installed):
+    add = config.find("Add")
+    if add is None or len(config.findall("Add")) != 1:
+        raise ValueError("expected one Add element in the Office configuration")
+
+    if addons:
+        if installed:
+            if not all(installed.get(key) for key in ("VersionToReport", "Platform", "AudienceId")):
+                raise ValueError("could not determine the installed Click-to-Run build")
+            channel = next((name for name, guid in CHANNELS.items()
+                            if guid == installed["AudienceId"].lower()), None)
+            if not channel:
+                raise ValueError(f"unsupported installed Office channel: {installed['AudienceId']}")
+            add.set("Channel", channel)
+            add.set("OfficeClientEdition", installed["Platform"].removeprefix("x"))
+            add.set("Version", installed["VersionToReport"])
+            # Deploy just the add-ons so the suite retains its settings and
+            # languages.
+            for product in add.findall("Product"):
+                add.remove(product)
+            for setting in config.findall("Updates"):
+                config.remove(setting)
+        for sku in dict.fromkeys(addons):
+            product = ET.SubElement(add, "Product", ID=sku)
+            ET.SubElement(product, "Language", ID="en-us")
+
+    channel = add.get("Channel", "Current")
+    bits = add.get("OfficeClientEdition", "64")
+    version = add.get("Version")
+    if version == "MatchInstalled":
+        version = installed.get("VersionToReport")
+        if not version:
+            raise ValueError("MatchInstalled requires an installed Click-to-Run build")
+    if version and not re.fullmatch(r"16\.0\.\d+\.\d+", version):
+        raise ValueError(f"invalid Office build: {version}")
+    if channel not in CHANNELS or bits not in ("64", "32"):
+        raise ValueError(f"unsupported Office channel or architecture: {channel}, {bits}-bit")
+
+    languages = {tag.attrib["ID"].lower() for tag in add.findall("Product/Language")}
+    if "matchinstalled" in languages:
+        languages.remove("matchinstalled")
+        if installed.get("ClientCulture"):
+            languages.add(installed["ClientCulture"].lower())
+    if "matchos" in languages:
+        languages.remove("matchos")
+        languages.add("en-us")
+    if languages - LCIDS.keys():
+        raise ValueError(f"unsupported Office languages: {', '.join(sorted(languages - LCIDS.keys()))}")
+    products = [product.attrib["ID"] for product in add.findall("Product")]
+    if not products:
+        raise ValueError("no products in the Office configuration")
+    return add, channel, bits, version, sorted(languages), products
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("source", type=Path)
+    parser.add_argument("config", type=Path)
+    parser.add_argument("output", type=Path)
+    parser.add_argument("addons", nargs="*")
+    args = parser.parse_args()
+    installed = dict(re.findall(r"^\s+(\w+)\s+REG_SZ\s+([^\r\n]+)", sys.stdin.read(), re.M))
+    try:
+        config = ET.parse(args.config)
+        add, channel, bits, version, languages, products = prepare(config.getroot(), args.addons, installed)
+        version = version or latest(channel)
+        print(f"downloading Office ({channel}, {bits}-bit, {version})", file=sys.stderr)
+        download(args.source, channel, bits, version, languages)
+        add.set("SourcePath", r"C:\tuxoffice\source")
+        add.set("Version", version)
+        ET.indent(config)
+        config.write(args.output, encoding="utf-8")
+    except (OSError, ET.ParseError, ValueError, KeyError, subprocess.CalledProcessError) as exc:
+        sys.exit(f"Office deployment preparation failed: {exc}")
+    print("\n".join(products))
 
 
 if __name__ == "__main__":

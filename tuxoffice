@@ -31,6 +31,7 @@ TUX_VERSION="$(cat "$TUX_SRC/VERSION" 2>/dev/null || echo dev)"
 
 OFFICE_ROOT="$TUX_PREFIX/drive_c/Program Files/Microsoft Office/root/Office16"
 C2R_DIR="$TUX_PREFIX/drive_c/Program Files/Common Files/Microsoft Shared/ClickToRun"
+C2R_CONFIG='HKLM\Software\Microsoft\Office\ClickToRun\Configuration'
 
 # app id | exe | display name | mime types (desktop-file syntax)
 APPS=(
@@ -41,6 +42,8 @@ APPS=(
   "onenote|ONENOTE.EXE|Microsoft OneNote|application/onenote;"
   "access|MSACCESS.EXE|Microsoft Access|application/vnd.ms-access;application/x-msaccess;"
   "publisher|MSPUB.EXE|Microsoft Publisher|application/vnd.ms-publisher;"
+  "project|WINPROJ.EXE|Microsoft Project|application/vnd.ms-project;"
+  "visio|VISIO.EXE|Microsoft Visio|application/vnd.visio;application/vnd.ms-visio.drawing.main+xml;application/vnd.ms-visio.drawing.macroEnabled.main+xml;application/vnd.ms-visio.stencil.main+xml;application/vnd.ms-visio.stencil.macroEnabled.main+xml;application/vnd.ms-visio.template.main+xml;application/vnd.ms-visio.template.macroEnabled.main+xml;"
 )
 
 msg()  { printf '\033[1;34m::\033[0m %s\n' "$*"; }
@@ -62,7 +65,8 @@ splash_start() { # app id
   name=$(app_field "$1" name) || return 0
   case $1 in # each app's brand colour, for the progress bar
     word) accent=185ABD ;; excel) accent=107C41 ;; powerpoint) accent=C43E1C ;;
-    outlook) accent=0F6CBD ;; onenote) accent=7719AA ;; access) accent=A4373A ;; *) accent=077568 ;;
+    outlook) accent=0F6CBD ;; onenote) accent=7719AA ;; access) accent=A4373A ;;
+    project) accent=31752F ;; visio) accent=185ABD ;; *) accent=077568 ;;
   esac
   # The theme sync_app_theme last saw; asking the portal here could delay the window.
   case ${TUXOFFICE_THEME:-system} in
@@ -338,7 +342,6 @@ update_runner() {
 PREFIX_REVISION=2
 update_prefix() {
   local stamp="$TUX_CACHE/prefix-revision"
-  [[ -f "$OFFICE_ROOT/WINWORD.EXE" || -f "$OFFICE_ROOT/EXCEL.EXE" ]] || return 0
   # Prefixes set up before .NET was part of setup get it once; a failed download
   # only warns, so Office still starts, and the next start tries again.
   [[ -f "$TUX_CACHE/dotnet48" ]] || install_dotnet || \
@@ -478,7 +481,7 @@ configure_chart_proxies() {
 # crypt32 imports the host's trusted roots in the first process that needs
 # them after they change. Do that here, not inside Office: Click-to-Run's
 # registry virtualization makes the import's registry writes crash there.
-refresh_root_certs() {
+refresh_root_certs() (
   local resources="$(dirname "$(dirname "$WINE")")/share/tuxoffice"
   local stamp="$TUX_CACHE/root-certs.stamp" state path
   [[ -f "$resources/root-certs.exe" ]] || return 0
@@ -490,14 +493,17 @@ refresh_root_certs() {
           done)
   [[ -f $stamp && $(<"$stamp") == "$state" ]] && return 0
   mkdir -p "$TUX_CACHE" "$TUX_PREFIX/drive_c/tuxoffice"
+  exec 8>"$TUX_CACHE/root-certs.lock"
+  flock 8
+  [[ -f $stamp && $(<"$stamp") == "$state" ]] && return 0
   install -m0644 "$resources/root-certs.exe" "$TUX_PREFIX/drive_c/tuxoffice/root-certs.exe"
   splash status "Importing trusted certificates…"
-  if wine 'C:\tuxoffice\root-certs.exe' >"$TUX_CACHE/root-certs.log" 2>&1; then
+  if wine 'C:\tuxoffice\root-certs.exe' >"$TUX_CACHE/root-certs.log" 2>&1 8>&-; then
     printf '%s\n' "$state" >"$stamp"
   else
     warn "trusted root import failed; see $TUX_CACHE/root-certs.log"
   fi
-}
+)
 
 # Office's default theme ("Use system setting") follows Windows' app theme.
 # Follow the desktop's light/dark preference (freedesktop appearance portal);
@@ -508,9 +514,9 @@ sync_app_theme() {
     light) light=1 ;;
     dark) light=0 ;;
     *)
-      scheme=$(busctl --user call org.freedesktop.portal.Desktop /org/freedesktop/portal/desktop \
+      scheme=$(busctl --user --timeout=1s call org.freedesktop.portal.Desktop /org/freedesktop/portal/desktop \
                  org.freedesktop.portal.Settings ReadOne ss org.freedesktop.appearance color-scheme 2>/dev/null |
-               awk '{print $NF}')
+               awk '{print $NF}') || return 0
       case $scheme in
         1) light=0 ;;
         2) light=1 ;;
@@ -578,47 +584,101 @@ configure_graphics() {
 
 cmd_graphics() { runner_env; configure_graphics "${1:-${TUXOFFICE_GRAPHICS:-auto}}"; }
 
-cmd_install() {
-  local config="$TUX_SRC/config/m365-apps.xml"
+c2r_products() {
+  wine reg query "$C2R_CONFIG" /v ProductReleaseIds /reg:64 2>/dev/null |
+    awk '$1 == "ProductReleaseIds" && $2 == "REG_SZ" { sub(/\r$/, ""); print $3 }'
+}
+
+cmd_install() (
+  local config="" addons=()
   while (($#)); do
     case $1 in
-      --config) config=$2; shift 2 ;;
+      --project) addons+=(ProjectProRetail); shift ;;
+      --visio) addons+=(VisioProRetail); shift ;;
+      --config) [[ -n ${2:-} ]] || die "--config needs a file"; config=$2; shift 2 ;;
       *) die "unknown option: $1" ;;
     esac
   done
+  [[ -z $config || ${#addons[@]} == 0 ]] || die "select add-ons in your XML when using --config"
+  config=${config:-"$TUX_SRC/config/m365-apps.xml"}
   [[ -f "$config" ]] || die "config not found: $config"
+  mkdir -p "$TUX_CACHE" "$TUX_PREFIX/drive_c/tuxoffice"
+  exec 9>"$TUX_CACHE/install.lock"
+  flock -n 9 || die "an Office installation is already running"
+  install_office "$config" "${addons[@]}" 9>&-
+)
+
+install_office() {
+  local config=$1; shift
   runner_env
 
-  fetch "$ODT_URL" "$TUX_CACHE/odt.exe" "$ODT_SHA256"
-  mkdir -p "$TUX_PREFIX/drive_c/tuxoffice"
+  fetch "$ODT_URL" "$TUX_CACHE/odt.exe" "$ODT_SHA256" || die "could not download the Office Deployment Tool"
   (cd "$TUX_CACHE" && 7z e -y -o"$TUX_PREFIX/drive_c/tuxoffice" odt.exe setup.exe >/dev/null)
 
-  # Download the payload natively: C2R's own downloader crawls under Wine.
-  local channel arch langs ver
-  channel=$(grep -oP '<Add [^>]*Channel="\K[^"]+' "$config" || echo Current)
-  arch=$(grep -oP 'OfficeClientEdition="\K[^"]+' "$config" || echo 64)
-  langs=$(grep -oP '<Language ID="\K[^"]+' "$config" | grep -vi matchos | sort -u | tr '\n' ' ')
-  msg "downloading Office ($channel, ${arch}-bit, $langs)"
-  # shellcheck disable=SC2086
-  ver=$(python3 -I "$TUX_SRC/lib/c2rfetch.py" "$TUX_CACHE/c2r" "$channel" "$arch" $langs) || die "download failed"
+  local installed="" products prid exe
+  if [[ -d "$OFFICE_ROOT" ]]; then
+    installed=$(wine reg query "$C2R_CONFIG" /reg:64 2>/dev/null) || installed=""
+    if (($#)); then
+      local processes app id
+      processes=$(wine tasklist /fo csv /nh) || die "could not check for running Office apps"
+      for app in "${APPS[@]}"; do
+        IFS='|' read -r id exe _ <<<"$app"
+        if [[ ${processes,,} == *"\"${exe,,}\""* ]]; then
+          die "close the running Office apps before installing Project or Visio"
+        fi
+      done
+    fi
+  fi
+  products=$(python3 -I "$TUX_SRC/lib/c2rfetch.py" "$TUX_CACHE/c2r" "$config" \
+    "$TUX_PREFIX/drive_c/tuxoffice/config.xml" "$@" <<<"$installed") || die "could not prepare the Office installation"
   ln -sfn "$TUX_CACHE/c2r" "$TUX_PREFIX/drive_c/tuxoffice/source"
-  sed "s|<Add |<Add SourcePath=\"C:\\\\tuxoffice\\\\source\" Version=\"$ver\" |" "$config" \
-    >"$TUX_PREFIX/drive_c/tuxoffice/config.xml"
 
   # Subscription SKUs take the sign-in ("vNext") licensing path; SPP-based
   # licensing is not available under Wine.
-  local prid
-  for prid in $(grep -oP '<Product ID="\K[^"]+' "$config"); do
-    [[ $prid == O365* ]] && wreg 'HKCU\Software\Microsoft\Office\16.0\Common\Licensing\LicensingNext' /v "$prid" /t REG_DWORD /d 2
-  done
+  while IFS= read -r prid; do
+    case $prid in
+      O365*|ProjectProRetail|VisioProRetail)
+        wreg 'HKCU\Software\Microsoft\Office\16.0\Common\Licensing\LicensingNext' /v "$prid" /t REG_DWORD /d 2 ;;
+    esac
+  done <<<"$products"
 
   msg "running Click-to-Run setup (progress: tuxoffice install-status)"
-  wine 'C:\tuxoffice\setup.exe' /configure 'C:\tuxoffice\config.xml' >"$TUX_CACHE/install.log" 2>&1 || true
+  local attempt status registered missing=()
+  : >"$TUX_CACHE/install.log"
+  for attempt in 1 2; do
+    # OneNote's notification helper can hold the package lock without
+    # an Office window. It starts each time the prefix boots.
+    if (($#)) && [[ -n $installed ]]; then
+      wine taskkill /im ONENOTEM.EXE /f >>"$TUX_CACHE/install.log" 2>&1 || true
+    fi
+    status=0
+    wine 'C:\tuxoffice\setup.exe' /configure 'C:\tuxoffice\config.xml' >>"$TUX_CACHE/install.log" 2>&1 || status=$?
+    # Windows exit code 17003 is truncated to 107 by Unix. Click-to-Run
+    # can keep its install mutex until the Wine session ends. Let Windows
+    # applications veto shutdown if they have unsaved work.
+    [[ $status == 107 && $attempt == 1 && -n $installed ]] && (($#)) || break
+    msg "restarting the Office environment after a Click-to-Run conflict"
+    timeout 30 wine wineboot --end-session --kill --shutdown >>"$TUX_CACHE/install.log" 2>&1 || break
+  done
+  registered=$(c2r_products) || registered=""
+  while IFS= read -r prid; do
+    case $prid in
+      O365ProPlusRetail|O365BusinessRetail) exe="" ;;
+      ProjectProRetail) exe=WINPROJ.EXE ;;
+      VisioProRetail) exe=VISIO.EXE ;;
+      *) continue ;;
+    esac
+    if [[ ,${registered,,}, != *",${prid,,},"* || ( -n $exe && ! -f "$OFFICE_ROOT/$exe" ) ]]; then
+      missing+=("$prid")
+    fi
+  done <<<"$products"
+  if ((status || ${#missing[@]})); then
+    die "Click-to-Run did not complete (exit $status)${missing[*]:+; missing ${missing[*]}}. See $TUX_CACHE/install.log and tuxoffice install-status"
+  fi
   post_install
-  [[ -f "$OFFICE_ROOT/WINWORD.EXE" || -f "$OFFICE_ROOT/EXCEL.EXE" ]] || die "install did not complete; see C2R logs in %TEMP% (tuxoffice install-status)"
   msg "Office installed"
   cmd_integrate
-  msg "next: open an app (e.g. tuxoffice run word), sign in, then run: tuxoffice fonts cloud"
+  msg "next: open an installed app and sign in with the account that holds its licence"
 }
 
 post_install() {
@@ -634,8 +694,7 @@ post_install() {
   configure_installer_components
   configure_shell
   configure_virtual_registry || true
-  [[ -f "$OFFICE_ROOT/WINWORD.EXE" || -f "$OFFICE_ROOT/EXCEL.EXE" ]] &&
-    { mkdir -p "$TUX_CACHE"; printf '%s\n' "$PREFIX_REVISION" >"$TUX_CACHE/prefix-revision"; }
+  printf '%s\n' "$PREFIX_REVISION" >"$TUX_CACHE/prefix-revision"
 }
 
 # ---------------------------------------------------------------------------
@@ -920,7 +979,7 @@ cmd_install_status() {
 }
 
 app_field() { # id field-index
-  local a
+  local a id exe name mime
   for a in "${APPS[@]}"; do
     IFS='|' read -r id exe name mime <<<"$a"
     if [[ $id == "$1" ]]; then
@@ -948,9 +1007,12 @@ windows_path() {
 }
 
 cmd_run() {
-  (($#)) || die "usage: tuxoffice run <word|excel|powerpoint|outlook|onenote|access|publisher> [files...]"
+  (($#)) || die "usage: tuxoffice run APP [files...] (see tuxoffice --help)"
   local app=$1; shift
   local exe; exe=$(app_field "$app" exe) || die "unknown app: $app"
+  local install_option=""
+  case $app in project|visio) install_option=" --$app" ;; esac
+  [[ -f "$OFFICE_ROOT/$exe" ]] || die "$(app_field "$app" name) is not installed; run: tuxoffice install$install_option"
   # The desktop names an app after its systemd scope, as the screen sharing
   # prompt of a screen recording does. Started from a terminal, Office would
   # be named after the terminal: give it its own scope, as the menu does.
@@ -961,7 +1023,6 @@ cmd_run() {
   fi
   splash_start "$app"
   runner_env
-  [[ -f "$OFFICE_ROOT/$exe" ]] || die "$(app_field "$app" name) is not installed; run: tuxoffice install"
   fix_locker
   update_runner
   update_prefix
@@ -974,6 +1035,7 @@ cmd_run() {
   for f in "$@"; do
     [[ $f == file://* ]] && f=$(python3 -c 'import sys,urllib.parse as u;print(u.unquote(u.urlparse(sys.argv[1]).path))' "$f")
     if [[ -e $f ]]; then
+      if [[ $app == outlook && $# -eq 1 && -f $f && ${f,,} == *.msg ]]; then args+=(/f); fi
       args+=("$(windows_path "$(readlink -f "$f")")")
     else
       args+=("$f")
@@ -1059,21 +1121,34 @@ select_display_gpu() {
 
 cmd_integrate() {
   runner_env
-  local apps_dir="${XDG_DATA_HOME:-$HOME/.local/share}/applications"
-  local icon_dir="${XDG_DATA_HOME:-$HOME/.local/share}/icons/hicolor/256x256/apps"
+  local data_dir="${XDG_DATA_HOME:-$HOME/.local/share}"
+  local apps_dir="$data_dir/applications"
+  local icon_dir="$data_dir/icons/hicolor/256x256/apps"
   mkdir -p "$apps_dir" "$icon_dir"
+  local mime_app mime_exe update_mime=0
+  if command -v update-mime-database >/dev/null; then
+    for mime_app in project outlook; do
+      mime_exe=$(app_field "$mime_app" exe)
+      [[ -f "$OFFICE_ROOT/$mime_exe" ]] || continue
+      install -Dm0644 "$TUX_SRC/config/$mime_app-mime.xml" "$data_dir/mime/packages/tuxoffice-$mime_app.xml"
+      update_mime=1
+    done
+    if ((update_mime)); then update-mime-database "$data_dir/mime"; fi
+  fi
   local self; self=$(readlink -f "${BASH_SOURCE[0]}")
-  local a id exe name mime n=0
+  local a id exe name mime file_args n=0
   for a in "${APPS[@]}"; do
     IFS='|' read -r id exe name mime <<<"$a"
     [[ -f "$OFFICE_ROOT/$exe" ]] || continue
     extract_icon "$OFFICE_ROOT/$exe" "$icon_dir/tuxoffice-$id.png" || true
+    file_args=%F
+    if [[ $id == outlook ]]; then file_args=%f; fi
     cat >"$apps_dir/tuxoffice-$id.desktop" <<EOF
 [Desktop Entry]
 Type=Application
 Name=$name
 Comment=$name (TuxOffice)
-Exec="$self" run $id %F
+Exec="$self" run $id $file_args
 Icon=tuxoffice-$id
 Terminal=false
 Categories=Office;
@@ -1105,8 +1180,13 @@ cmd_set_default() {
 }
 
 cmd_unintegrate() {
-  rm -f "${XDG_DATA_HOME:-$HOME/.local/share}"/applications/tuxoffice-*.desktop \
-        "${XDG_DATA_HOME:-$HOME/.local/share}"/icons/hicolor/256x256/apps/tuxoffice-*.png
+  local data_dir="${XDG_DATA_HOME:-$HOME/.local/share}"
+  rm -f "$data_dir"/applications/tuxoffice-*.desktop \
+        "$data_dir"/icons/hicolor/256x256/apps/tuxoffice-*.png
+  if [[ -f "$data_dir/mime/packages/tuxoffice-project.xml" || -f "$data_dir/mime/packages/tuxoffice-outlook.xml" ]]; then
+    rm -f "$data_dir/mime/packages/tuxoffice-project.xml" "$data_dir/mime/packages/tuxoffice-outlook.xml"
+    if command -v update-mime-database >/dev/null; then update-mime-database "$data_dir/mime"; fi
+  fi
   msg "removed desktop entries"
 }
 
@@ -1157,9 +1237,12 @@ usage() {
 usage: tuxoffice <command> [args]   (TuxOffice $TUX_VERSION)
 
   setup                     download the runner and build the Office prefix
-  install [--config FILE]   install Office via Click-to-Run (default: config/m365-apps.xml)
+  install [--project] [--visio]
+                            install Microsoft 365 Apps with optional Project and Visio,
+                            or add the selected products to an existing installation
+  install --config FILE     install Office products from an ODT configuration
   install-status            show Click-to-Run progress
-  run APP [FILES...]        launch word|excel|powerpoint|outlook|onenote|access|publisher
+  run APP [FILES...]        launch word|excel|powerpoint|outlook|onenote|access|publisher|project|visio
   integrate                 create desktop entries and icons
   fonts [status]            show which Office/Windows UI fonts are present
   fonts office              register the fonts bundled with Office (done by install)

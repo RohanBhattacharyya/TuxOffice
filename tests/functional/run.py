@@ -3,16 +3,19 @@
 """Run an app's object-model test in the isolated session, watching for faults.
 
 Usage (inside tests/isolated-run.py): run.py OUTDIR APP [TIMEOUT]
-APP is access, ado, publisher, outlook, formats, media, vba or powerquery (the matching APP.vbs runs
-under Wine's cscript) or onenote (onenote-api.exe, see tests/build-helpers.sh). While it runs
+APP is access, ado, publisher, outlook, formats, media, vba, powerquery, project
+or visio (the matching APP.vbs runs under Wine's cscript), or onenote
+(onenote-api.exe, see tests/build-helpers.sh). While it runs
 the script records the visible windows every few seconds, so a modal dialog that
 stalls automation names itself. Afterwards it reports the PASS/FAIL lines, the
 time measurements and any unhandled exception.
 
 Run Outlook and OneNote without a network, so that they cannot reach a real
 mailbox or notebook: unshare --user --map-current-user --net -- run.py ...
-Outlook needs a local profile first: import outlook.prf with /importprf, then
-choose "Use Outlook without an email account" once. Office must be signed in.
+For Outlook, create the offline profile once with `tuxoffice run outlook /PIM TuxTest`
+and close it before running the suite. Use `/profile TuxTest` to open an existing
+profile. Outlook may prompt before the script reads a test contact. Office must
+be signed in.
 """
 import json
 import os

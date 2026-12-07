@@ -36,6 +36,8 @@ usage: install.sh [options]
   --system          install with the package manager (default when supported)
   --user            install into your home folder, without root
   --office          then set up TuxOffice and install Microsoft 365
+  --project         include Microsoft Project (implies --office)
+  --visio           include Microsoft Visio (implies --office)
   --setup-only      then set up TuxOffice, but install Microsoft 365 later
   --no-setup        only install TuxOffice
   --version X.Y.Z   install this release instead of the latest
@@ -209,6 +211,7 @@ install_system() {
 REQUIREMENTS=(
   "tool:python3|python3|python" "tool:7z|7zip|7zip" "tool:unzip|unzip|unzip"
   "tool:cabextract|cabextract|cabextract"
+  "tool:flock|util-linux|util-linux"
   "lib:libunwind.so.8|libunwind8|libunwind" "lib:libvulkan.so.1|libvulkan1|vulkan-icd-loader"
   "lib:libwayland-client.so.0|libwayland-client0|wayland" "lib:libwayland-egl.so.1|libwayland-egl1|wayland"
   "lib:libxkbcommon.so.0|libxkbcommon0|libxkbcommon" "lib:libxkbregistry.so.0|libxkbregistry0|libxkbcommon"
@@ -319,11 +322,13 @@ EOF
 
 main() {
   METHOD="" NEXT="" TUX_VERSION="" FROM="" ASSUME_YES=0 DO_UNINSTALL=0 DISTRO_NAME="" FAMILY=""
+  local office_options=()
   while (($#)); do
     case $1 in
       --system) METHOD=system ;;
       --user) METHOD=user ;;
       --office) NEXT=office ;;
+      --project|--visio) office_options+=("$1") ;;
       --setup-only) NEXT=setup ;;
       --no-setup) NEXT=none ;;
       --version) TUX_VERSION=${2:?--version needs a version}; TUX_VERSION=${TUX_VERSION#v}; shift ;;
@@ -335,6 +340,11 @@ main() {
     esac
     shift
   done
+  if ((${#office_options[@]})); then
+    [[ $DO_UNINSTALL == 0 && ( -z $NEXT || $NEXT == office ) ]] ||
+      die "--project and --visio require an Office installation"
+    NEXT=office
+  fi
 
   printf '\n%s  TuxOffice%s %s— Microsoft 365 on Linux%s\n\n' "$B" "$R" "$DIM" "$R"
   if ((DO_UNINSTALL)); then uninstall; exit 0; fi
@@ -375,13 +385,25 @@ main() {
     esac
   fi
 
+  if [[ $NEXT == office && ${#office_options[@]} == 0 ]]; then
+    case $(choose "Include optional desktop apps?" 1 \
+           "Microsoft 365 Apps only" \
+           "Add Microsoft Project (requires a Project desktop licence)" \
+           "Add Microsoft Visio (requires a Visio desktop licence)" \
+           "Add both Microsoft Project and Microsoft Visio") in
+      2) office_options=(--project) ;;
+      3) office_options=(--visio) ;;
+      4) office_options=(--project --visio) ;;
+    esac
+  fi
+
   if [[ $NEXT == setup || $NEXT == office ]]; then
     msg "setting up TuxOffice (runner, Office environment, fonts)"
     "$TUXOFFICE" setup
   fi
   if [[ $NEXT == office ]]; then
     msg "installing Microsoft 365 Apps"
-    "$TUXOFFICE" install
+    "$TUXOFFICE" install "${office_options[@]}"
   fi
 
   # The command to show: plain "tuxoffice" when it is on the PATH.

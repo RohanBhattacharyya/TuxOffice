@@ -6,7 +6,7 @@ from pathlib import Path
 
 classes={"word":"winword.exe","excel":"excel.exe","powerpoint":"powerpnt.exe",
          "publisher":"mspub.exe","access":"msaccess.exe","outlook":"outlook.exe",
-         "onenote":"onenote.exe"}
+         "onenote":"onenote.exe","project":"winproj.exe","visio":"visio.exe"}
 
 
 def prefix_pids(app=None):

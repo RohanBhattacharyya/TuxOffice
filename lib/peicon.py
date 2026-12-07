@@ -4,11 +4,12 @@
 Usage: peicon.py APP.EXE OUT.png
 
 Pure standard library so it works on any distro without pefile/icoutils.
-Office embeds PNG-compressed 256px icons; BMP-only icons are wrapped in a
-single-image .ico which most desktops also accept.
+Office embeds PNG and DIB icons. Convert 32-bit DIBs to PNG for desktop
+icon themes.
 """
 import struct
 import sys
+import zlib
 
 RT_ICON, RT_GROUP_ICON = 3, 14
 
@@ -59,6 +60,31 @@ def resources(data, rtype):
             yield rid, data[doff:doff + dsize]
 
 
+def dib_png(img):
+    """Encode an uncompressed 32-bit icon DIB with an alpha channel."""
+    header, width, height, planes, bits, compression = struct.unpack_from("<IiiHHI", img)
+    if header != 40 or planes != 1 or bits != 32 or compression or not 0 < width <= 256:
+        return None
+    height //= 2  # The stored height includes the AND mask.
+    stride = width * 4
+    pixels = img[header:header + stride * height]
+    if not 0 < height <= 256 or len(pixels) != stride * height or not any(pixels[3::4]):
+        return None
+
+    def chunk(tag, data):
+        return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", zlib.crc32(tag + data))
+
+    rows = []
+    for offset in range(len(pixels) - stride, -1, -stride):
+        row = bytearray(pixels[offset:offset + stride])
+        row[::4], row[2::4] = row[2::4], row[::4]  # BGRA to RGBA
+        rows.append(b"\0" + row)
+    return (b"\x89PNG\r\n\x1a\n"
+            + chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 6, 0, 0, 0))
+            + chunk(b"IDAT", zlib.compress(b"".join(rows)))
+            + chunk(b"IEND", b""))
+
+
 def main(exe, out):
     data = open(exe, "rb").read()
     icons = dict(resources(data, RT_ICON))
@@ -73,11 +99,9 @@ def main(exe, out):
     if best is None:
         raise SystemExit("no icon found")
     _, entry, img = best
+    png = img if img.startswith(b"\x89PNG\r\n\x1a\n") else dib_png(img)
     with open(out, "wb") as f:
-        if img[:8] == b"\x89PNG\r\n\x1a\n":
-            f.write(img)
-        else:
-            f.write(struct.pack("<HHH", 0, 1, 1) + entry[:8] + struct.pack("<II", len(img), 22) + img)
+        f.write(png or (struct.pack("<HHH", 0, 1, 1) + entry[:8] + struct.pack("<II", len(img), 22) + img))
 
 
 if __name__ == "__main__":

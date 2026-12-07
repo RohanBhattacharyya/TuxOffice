@@ -16,9 +16,9 @@ license: LGPL-2.1-or-later
 description: |-
   Microsoft 365 desktop apps on Linux, running natively.
   TuxOffice installs and runs Word, Excel, PowerPoint, Outlook, OneNote,
-  Access and Publisher with a Wine runner built for Office, and integrates
-  them with the desktop: file chooser, clipboard, drag and drop, theme and
-  application menu. Office itself is downloaded from Microsoft by
+  Access, Publisher and optional Project and Visio with a Wine runner built
+  for Office. It integrates the apps with the desktop file chooser, clipboard,
+  drag and drop, theme and application menu. Office is downloaded from Microsoft by
   "tuxoffice install" and activated by signing in with your own account.
 
 contents:
@@ -32,6 +32,7 @@ overrides:
   deb:
     depends:
       - bash
+      - util-linux
       - curl
       - ca-certificates
       - python3
@@ -64,6 +65,7 @@ overrides:
     # File and library dependencies resolve on Fedora and openSUSE alike.
     depends:
       - bash
+      - /usr/bin/flock
       - /usr/bin/curl
       - /usr/bin/python3
       - /usr/bin/unzip
@@ -91,6 +93,7 @@ overrides:
   archlinux:
     depends:
       - bash
+      - util-linux
       - curl
       - python
       - unzip

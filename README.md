@@ -22,6 +22,7 @@
 
 TuxOffice installs and runs the real Microsoft 365 Apps (Word, Excel,
 PowerPoint, Outlook, OneNote, Access and Publisher) on a Linux desktop.
+Microsoft Project and Microsoft Visio are available as optional desktop apps.
 Office's x86-64 code runs directly on your CPU; its Windows, COM, Direct2D and
 composition calls are answered by a Wine runner built from Valve's Proton Wine,
 Bottles' [Soda](https://github.com/bottlesdevs/wine) Office patches and
@@ -63,6 +64,7 @@ at 1.25× scaling. Tested with Office 16.0.20527 (Current Channel, x64):
 | OneNote | Local notebooks, pages, search, PDF export |
 | Access | Databases, tables, queries, forms, reports, VBA, ADO, export; XML export fails, and closing a database after an Excel import can rarely abort |
 | Publisher | Create, edit, save, PDF export; shows "Unlicensed Product", likely because Microsoft retired it in October 2026 |
+| Project and Visio | Optional installation, desktop launch and file associations. See the status log for document testing and licensing limits. |
 
 Known limitations, measurements and the full change history are in
 [`docs/STATUS.md`](docs/STATUS.md). In short: dragging *out of* Office into Linux
@@ -94,7 +96,9 @@ What next?
 
 It never runs Office as root. `bash install.sh --help` lists the options for
 unattended installs (`--system`, `--user`, `--office`, `--setup-only`,
-`--yes`) and `--uninstall`.
+`--yes`) and `--uninstall`. When you choose to install Microsoft 365 now,
+the installer offers Project and Visio separately. For unattended installs,
+pass `--project`, `--visio`, or both to include them.
 
 ### Packages
 
@@ -124,6 +128,22 @@ tuxoffice set-default   # optional: open Office files with TuxOffice
 
 `install` also creates the desktop entries, so the apps appear in your
 application menu. Check your environment at any time with `tuxoffice doctor`.
+
+### Project and Visio
+
+Select either app during a new install or add it to an existing TuxOffice
+installation. Close open Office apps first.
+
+```sh
+tuxoffice install --project --visio
+tuxoffice run project "Project plan.mpp"
+tuxoffice run visio "Process diagram.vsdx"
+```
+
+Add-ons use the installed Office build and update channel when extending an
+existing installation. Sign in with an account that has a licence for each
+desktop app, such as Planner and Project Plan 3 or Visio Plan 2.
+[Microsoft Project deployment guide](https://learn.microsoft.com/en-us/microsoft-365-apps/deploy/deployment-guide-for-project) · [Microsoft Visio deployment guide](https://learn.microsoft.com/en-us/microsoft-365-apps/deploy/deployment-guide-for-visio)
 
 ### Requirements
 
@@ -156,9 +176,10 @@ GnuTLS, libsecret, …) and the `libsystemd` headers.
 | Command | Purpose |
 | --- | --- |
 | `setup` | Download the base runner, build the TuxOffice runner and create the Office environment |
-| `install [--config FILE]` | Install Office with Click-to-Run (default: [`config/m365-apps.xml`](config/m365-apps.xml)) |
+| `install [--project] [--visio]` | Install Microsoft 365 Apps, optionally with Project and Visio, or add the selected apps to an existing installation |
+| `install --config FILE` | Install Office products from a custom Click-to-Run configuration |
 | `install-status` | Show Click-to-Run progress |
-| `run APP [FILES…]` | Launch `word`, `excel`, `powerpoint`, `outlook`, `onenote`, `access` or `publisher` |
+| `run APP [FILES…]` | Launch `word`, `excel`, `powerpoint`, `outlook`, `onenote`, `access`, `publisher`, `project` or `visio` |
 | `integrate` / `unintegrate` | Add or remove desktop entries and icons |
 | `set-default` | Make TuxOffice the default handler for Office documents |
 | `fonts status\|office\|cloud\|import PATH\|segoe` | Inspect and install the fonts Office expects |
