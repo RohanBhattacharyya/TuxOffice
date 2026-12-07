@@ -28,6 +28,41 @@ crash in `PrefetchAxis::Add`, and cross-app stress testing is in progress.
 
 ## Changes in this session
 
+### 6 December 2026 · Drops into the program the user is not using
+
+- With Word and Excel side by side, cells dragged in Excel could land in
+  Word. Wayland does not tell a program where its windows are, so both
+  windows sat at the same Win32 position (live session: Word at 0,22 and
+  Excel at 0,0, both 1024 wide), and Wine never changed their Win32
+  stacking when the compositor activated one. `WindowFromPoint`, which OLE
+  drag and drop uses to pick the drop target, found Word over Excel.
+- The Wayland driver now raises the window the compositor activates, with
+  its owner and owned windows, as Windows raises a window the user
+  activates. With Word and Excel in the isolated session, the activated
+  program is now the one found under the pointer in either order.
+  [Stacking regression](../tests/wayland-stacking.py) fails twice of three
+  on 0.2.1 and passes on the candidate; the drag-and-drop and native dialog
+  focus regressions pass.
+- Not reproduced end to end in Office: synthetic input could not reliably
+  grab Excel's selection border.
+
+Other reports from the same day, investigated, not fixed:
+
+- An Excel chart drawn half as Excel's grey placeholder graphic. The
+  placeholder is real: Excel draws it into the sheet's virtual surface,
+  then the chart in one update of the chart's rectangle, and the sheet in
+  horizontal strips that cross the chart. A lost chart update with a later
+  strip update matches the screenshot, but 50 tab-switch and scroll cycles
+  did not reproduce it. The surface's IDXGISurface path does not queue an
+  update begun before the previous one ended (the device-context path
+  does); Office did not do that in the trace.
+- Dark one-pixel lines across the Excel grid, 256 device pixels apart at
+  fixed screen positions, at some scroll positions only (3 to 9 wheel
+  steps down in the test workbook). They match the virtual surface tile
+  size. Not reported by the user; cause not found.
+- Word scroll bar flicker (one launch) and short scroll stalls: not
+  investigated yet.
+
 ### 3 December 2026 · Office document filters and OneNote search
 
 - Wine's `LoadIFilter` now follows the registered file filter and opens it by
